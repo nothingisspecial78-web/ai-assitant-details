@@ -1,12 +1,13 @@
 import express, { type Request, type Response } from 'express';
 import type { ServerConfig } from '../config.ts';
-import type { AssistantRepository } from '../db/assistantRepository.ts';
-import { extractAccessScope } from '../security/scope.ts';
+import type { AssistantRepository } from '../../core/history/historyStore.ts';
+import { extractAccessScope } from '../../core/security/scope.ts';
 import {
   clearUserAbandonedForm,
   getUserRecentActivity,
   recordUserAbandonedForm,
-} from '../tools/datasetState.ts';
+} from '../../core/engine/datasetState.ts';
+import { getRegisteredKitAdapter } from '../auth.ts';
 import {
   clearSuggestionChipsCache,
   getSuggestionChips,
@@ -24,7 +25,9 @@ export function createChipsRouter(params: {
     const start = Date.now();
     try {
       const scope = await extractAccessScope(req, cfg, { defaultUnauthenticatedRole: 'PUBLIC' });
-      const appId = String(req.query.appId || req.headers['x-app-id'] || 'khazna-ledger').trim();
+      const appId = String(
+        req.query.appId || req.headers['x-app-id'] || getRegisteredKitAdapter()?.app?.id || 'default-app'
+      ).trim();
       const rawPage = String(req.query.pathname || req.query.pageId || 'global');
       const pageIdParam = typeof req.query.pageId === 'string' ? req.query.pageId : undefined;
       const lang = (String(req.query.lang || 'en').toLowerCase() === 'ml' ? 'ml' : 'en') as 'en' | 'ml';
@@ -38,11 +41,6 @@ export function createChipsRouter(params: {
       );
 
       const recentActivity = getUserRecentActivity(appId, scope, scope.userId);
-      const dueAmount = req.query.dueAmount ? Number(req.query.dueAmount) : undefined;
-      const unpaidCount = req.query.unpaidCount ? Number(req.query.unpaidCount) : undefined;
-      const unassignedSectorsCount = req.query.unassignedSectorsCount
-        ? Number(req.query.unassignedSectorsCount)
-        : undefined;
 
       const result = getSuggestionChips(
         { userId: scope.userId, role: scope.role, scope },
@@ -52,9 +50,6 @@ export function createChipsRouter(params: {
           appId,
           lang,
           chipUsageMap,
-          dueAmount,
-          unpaidCount,
-          unassignedSectorsCount,
         }
       );
 

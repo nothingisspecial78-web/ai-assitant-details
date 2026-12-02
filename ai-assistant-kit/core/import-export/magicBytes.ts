@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { BLOCKED_DANGEROUS_EXTENSIONS } from '@ai-assistant/core';
+import { BLOCKED_DANGEROUS_EXTENSIONS } from '../index.ts';
 
 export interface MagicByteCheckResult {
   valid: boolean;

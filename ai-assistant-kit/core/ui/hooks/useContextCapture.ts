@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import type { RightClickContext } from '@ai-assistant/core';
+import type { RightClickContext } from '../../index.ts';
 
 function buildCssSelector(el: Element): string {
   if (el.id) return `#${CSS.escape(el.id)}`;

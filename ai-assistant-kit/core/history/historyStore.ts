@@ -1,7 +1,13 @@
 import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { AccessScope } from '../security/scope.ts';
-import { logger, type ServerConfig } from '../config.ts';
+import type { KitRuntimeConfigLike } from '../tools/types.ts';
+
+const logger = {
+  warn: (obj: unknown, msg?: string) => console.warn(msg || '', obj),
+  info: (obj: unknown, msg?: string) => console.info(msg || '', obj),
+  error: (obj: unknown, msg?: string) => console.error(msg || '', obj),
+};
 
 export interface AssistantConversation {
   id: string;
@@ -62,7 +68,7 @@ export class AssistantRepository {
   private readonly chipUsages = new Map<string, ChipUsage>();
   private readonly auditLogs: AssistantAuditLog[] = [];
 
-  constructor(cfg: ServerConfig) {
+  constructor(cfg: KitRuntimeConfigLike) {
     if (cfg.supabaseUrl && cfg.supabaseServiceRoleKey) {
       this.client = createClient(cfg.supabaseUrl, cfg.supabaseServiceRoleKey, {
         auth: { persistSession: false },
@@ -408,7 +414,7 @@ export class AssistantRepository {
       id: `audit-${crypto.randomUUID()}`,
       userId: entry.userId,
       role: entry.role,
-      scope: entry.scope as Record<string, unknown>,
+      scope: entry.scope as unknown as Record<string, unknown>,
       tool: entry.tool,
       parameters: entry.parameters,
       result: entry.result,

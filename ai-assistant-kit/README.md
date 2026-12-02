@@ -288,11 +288,11 @@ Place the extracted folder directly in your project root: `./ai-assistant-kit/`.
 ### 4.1 Install Dependencies
 Inspect `ai-assistant-kit/package-deps.json` and install required packages:
 ```bash
-npm install @google/genai openai express razorpay three xlsx papaparse jspdf jspdf-autotable docx pdfjs-dist zod pino @supabase/supabase-js lucide-react clsx tailwind-merge
+npm install @floating-ui/dom @google/genai @supabase/supabase-js clsx docx exceljs express express-rate-limit jsonwebtoken jspdf jspdf-autotable lucide-react mammoth multer openai papaparse pdfjs-dist pino razorpay sharp tailwind-merge three xlsx zod
 ```
 
 ### 4.2 Build Configuration Changes
-In your `tsconfig.json`, add path mapping:
+No `@ai-assistant/core` workspace alias is required — all internal kit imports use relative paths so the folder runs standalone in any project. If you want an optional shortcut alias in `tsconfig.json`:
 ```json
 {
   "compilerOptions": {
@@ -303,34 +303,44 @@ In your `tsconfig.json`, add path mapping:
 }
 ```
 
-In your `vite.config.ts` (if using Vite):
-```ts
-import path from 'path';
+### 4.3 Mount the Server & UI Panel in Your Host App
 
-export default defineConfig({
-  resolve: {
-    alias: {
-      '@ai-assistant/kit': path.resolve(__dirname, './ai-assistant-kit')
-    }
-  }
-});
+1. **Mount the Backend Router (Express / Node):**
+```ts
+import express from 'express';
+import { mountAssistantRouter } from './ai-assistant-kit/server/index.ts';
+import { myAppAdapter } from './ai-assistant-kit/adapter/app.config.ts';
+
+const app = express();
+// Mounts ALL assistant endpoints (/chat, /guide-step, /guides, /chips, /billing, /payments, /upload, /actions, /transcribe, /health)
+mountAssistantRouter(app, '/api/assistant', myAppAdapter);
 ```
 
-### 4.3 Mount the Panel in Your Host App
-In your root layout component (`App.tsx`):
+2. **Embed `<AssistantWidget />` in your root React layout (`App.tsx`):**
+Right-click context menu support is built directly into `<AssistantWidget />` — no separate wrapper component is needed.
 ```tsx
-import { AssistantWidget, ContextMenuWrapper } from './ai-assistant-kit/core/ui/index.ts';
+import { AssistantWidget } from './ai-assistant-kit/index.ts';
 import { myAppAdapter } from './ai-assistant-kit/adapter/app.config.ts';
 
 export function App() {
   return (
-    <ContextMenuWrapper>
+    <div>
       {/* Your host app navigation and routes */}
       <main>...</main>
-      
-      {/* Floating 3D mascot launcher & docked chat panel */}
-      <AssistantWidget adapter={myAppAdapter} />
-    </ContextMenuWrapper>
+
+      {/* Floating 3D mascot launcher, right-click menu & docked chat panel */}
+      <AssistantWidget
+        config={myAppAdapter}
+        apiUrl="/api/assistant"
+        session={{
+          userId: currentUser.id,
+          organizationId: currentUser.orgId,
+          role: currentUser.role,
+          displayName: currentUser.name,
+        }}
+        getAuthToken={() => localStorage.getItem('token') || ''}
+      />
+    </div>
   );
 }
 ```
@@ -621,7 +631,15 @@ guideFlows: [
 
 ### 5. Malayalam not rendering in PDF (corrupted glyphs or question marks)
 - **Cause**: Standard jsPDF 14 standard fonts only support Latin-1 ASCII.
-- **Fix**: The kit bundles `NotoSansMalayalam-Regular.ttf` in `assets/fonts/` and automatically registers it via `jsPDF.addFileToVFS` before rendering.
+- **Fix**: The kit bundles `NotoSansMalayalam-Regular.ttf` in `assets/fonts/` and automatically serves `/fonts/*` from the server router and registers it via `jsPDF.addFileToVFS` before rendering.
+
+### 6. `Not found: POST /api/assistant/guide-step` when starting Guide Mode
+- **Cause**: Either the host backend did not mount `createGuideStepRouter` under `/api/assistant/guide-step` & `/api/guide-step`, or the client concatenated `/api/assistant` with `/api/guide-step`.
+- **Fix**: `createAssistantServerRouter` and `mountAssistantRouter` in `ai-assistant-kit/server/index.ts` now automatically mount ALL feature routers (including `guide-step`, `guides`, `chips`, `billing`, `payments`, `upload`, `actions`, `transcribe`, `chat`) across root, `/api`, and `/api/assistant` prefixes. In addition, `core/ui/utils/apiEndpoint.ts` normalizes `apiUrl` automatically so duplicate prefixes never occur.
+
+### 7. Credit pill shows `100 / undefined credits`
+- **Cause**: Custom `/billing/status` endpoint omitted `creditsMonthlyAllowance` from the JSON response.
+- **Fix**: Always mount `createBillingRouter` (included automatically in `createAssistantServerRouter`), or return `{ creditsRemaining: 100, creditsMonthlyAllowance: 100, ... }`. `AssistantWidget.tsx` and `Panel.tsx` also safely default missing `creditsMonthlyAllowance` values to `100`.
 
 ---
 

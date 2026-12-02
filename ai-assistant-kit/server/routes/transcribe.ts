@@ -3,9 +3,9 @@ import { GoogleGenAI } from '@google/genai';
 import multer from 'multer';
 import type { AuthedRequest } from '../auth.ts';
 import { logger, type ServerConfig } from '../config.ts';
-import { checkAndConsume } from '../billing/checkAndConsume.ts';
-import type { OrgCreditStore } from '../billing/creditStore.ts';
-import { extractAccessScope } from '../security/scope.ts';
+import { checkAndConsume } from '../../core/credits/checkAndConsume.ts';
+import type { OrgCreditStore } from '../../core/credits/creditStore.ts';
+import { extractAccessScope } from '../../core/security/scope.ts';
 
 export function createTranscribeRouter(params: {
   cfg: ServerConfig;
@@ -100,8 +100,9 @@ export function createTranscribeRouter(params: {
                 ? 'Transcribe the spoken audio accurately (Malayalam or English). Return only the transcript text.'
                 : 'Transcribe the spoken audio accurately in its original language (English or Malayalam). Return only the transcript text.';
 
+            const geminiModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
             const response = await ai.models.generateContent({
-              model: 'gemini-4-hydrogen',
+              model: geminiModel,
               contents: [
                 {
                   role: 'user',
@@ -119,7 +120,7 @@ export function createTranscribeRouter(params: {
             });
             const text = (response.text || '').trim();
             if (text) {
-              res.json({ text, provider: 'gemini:gemini-4-hydrogen' });
+              res.json({ text, provider: `gemini:${geminiModel}` });
               return;
             }
           } catch (err) {

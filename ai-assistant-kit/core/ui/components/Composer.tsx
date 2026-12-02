@@ -21,8 +21,9 @@ import {
   MAX_CHAT_ATTACHMENTS,
   type ChatAttachment,
   type RightClickContext,
-} from '@ai-assistant/core';
+} from '../../index.ts';
 import { useVoiceInput } from '../hooks/useVoiceInput.ts';
+import { buildAssistantApiUrl } from '../utils/apiEndpoint.ts';
 import {
   formatBytes,
   prepareFileForUpload,
@@ -152,7 +153,7 @@ export function Composer({
       }
 
       const uploaded = await uploadFileWithProgress({
-        url: `${apiUrl.replace(/\/$/, '')}/api/upload/file`,
+        url: buildAssistantApiUrl(apiUrl, '/api/upload/file'),
         file: processedFile,
         appId,
         conversationId,

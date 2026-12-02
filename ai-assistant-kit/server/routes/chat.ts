@@ -1,20 +1,20 @@
 import crypto from 'node:crypto';
 import { Router, type Response } from 'express';
-import { ChatRequestSchema, type AssistantSseEvent } from '@ai-assistant/core';
+import { ChatRequestSchema, type AssistantSseEvent } from '../../core/index.ts';
 import type { AuthedRequest } from '../auth.ts';
 import { logger, type ServerConfig } from '../config.ts';
 import { runChatAgent } from '../llm/agentLoop.ts';
-import type { LlmGateway } from '../llm/client.ts';
-import type { Embedder } from '../rag/embedder.ts';
-import type { VectorStore } from '../rag/store.ts';
-import type { ActionLogStore } from '../security/confirmation.ts';
-import type { ResponseCache } from '../security/limits.ts';
-import { redactPiiForLog } from '../security/sanitize.ts';
+import type { LlmGateway } from '../../core/providers/client.ts';
+import type { Embedder } from '../../core/providers/rag/embedder.ts';
+import type { VectorStore } from '../../core/providers/rag/store.ts';
+import type { ActionLogStore } from '../../core/security/confirmation.ts';
+import type { ResponseCache } from '../../core/security/limits.ts';
+import { redactPiiForLog } from '../../core/security/sanitize.ts';
 import type { ToolRegistry } from '../tools/registry.ts';
-import type { AssistantRepository } from '../db/assistantRepository.ts';
-import { extractAccessScope } from '../security/scope.ts';
-import { checkAndConsume, inferChatActionCostType } from '../billing/checkAndConsume.ts';
-import type { OrgCreditStore } from '../billing/creditStore.ts';
+import type { AssistantRepository } from '../../core/history/historyStore.ts';
+import { extractAccessScope } from '../../core/security/scope.ts';
+import { checkAndConsume, inferChatActionCostType } from '../../core/credits/checkAndConsume.ts';
+import type { OrgCreditStore } from '../../core/credits/creditStore.ts';
 
 export interface ServerDeps {
   cfg: ServerConfig;

@@ -3,8 +3,12 @@ import path from 'node:path';
 import { GoogleGenAI } from '@google/genai';
 import mammoth from 'mammoth';
 import sharp from 'sharp';
-import { DEFAULT_IMAGE_MAX_WIDTH, DEFAULT_IMAGE_QUALITY } from '@ai-assistant/core';
-import { logger } from '../config.ts';
+import { DEFAULT_IMAGE_MAX_WIDTH, DEFAULT_IMAGE_QUALITY } from '../constants.ts';
+const logger = {
+  warn: (obj: unknown, msg?: string) => console.warn(msg || '', obj),
+  info: (obj: unknown, msg?: string) => console.info(msg || '', obj),
+  error: (obj: unknown, msg?: string) => console.error(msg || '', obj),
+};
 
 export interface ParsedDocumentResult {
   sha256: string;

@@ -7,8 +7,8 @@ import type {
   PlanStatus,
   AssistantEventMap,
   AssistantEventHandler,
-} from '@ai-assistant/core';
-import { globalEventBus } from '@ai-assistant/core';
+} from '../../index.ts';
+import { globalEventBus } from '../../index.ts';
 
 export interface AssistantContextValue {
   config: AssistantConfig;

@@ -5,12 +5,12 @@ import {
   getPlanPriceInr,
   getPlanPricePaise,
   isAdminOrOwnerRole,
-} from '../billing/config.ts';
-import type { OrgCreditStore } from '../billing/creditStore.ts';
-import type { RazorpayPaymentProvider } from '../billing/paymentProvider.ts';
+} from '../../core/credits/config.ts';
+import type { OrgCreditStore } from '../../core/credits/creditStore.ts';
+import type { RazorpayPaymentProvider } from '../../core/payments/paymentProvider.ts';
 import { logger, type ServerConfig } from '../config.ts';
-import { createPaymentRateLimiter } from '../security/limits.ts';
-import { extractAccessScope, isAllowedOrganization } from '../security/scope.ts';
+import { createPaymentRateLimiter } from '../../core/security/limits.ts';
+import { extractAccessScope, isAllowedOrganization } from '../../core/security/scope.ts';
 
 const CreateOrderSchema = z.object({
   plan: z.literal('premium').default('premium'),

@@ -1,3 +1,5 @@
+import { buildAssistantApiUrl } from '../utils/apiEndpoint.ts';
+
 export interface VoiceControllerOptions {
   onSpeakStart?: () => void;
   onSpeakEnd?: () => void;
@@ -176,7 +178,7 @@ export class VoiceController {
         const token = await this.options.getAuthToken();
         if (token) headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
       }
-      const endpoint = `${(this.options.apiUrl || '').replace(/\/$/, '')}/api/assistant/guides/tts`;
+      const endpoint = buildAssistantApiUrl(this.options.apiUrl, '/api/assistant/guides/tts');
       const res = await fetch(endpoint, {
         method: 'POST',
         headers,

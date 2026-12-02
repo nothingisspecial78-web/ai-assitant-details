@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { CheckCircle2, ClipboardList, XCircle } from 'lucide-react';
-import type { FormRequest } from '@ai-assistant/core';
+import type { FormRequest } from '../../index.ts';
 
 export interface HumanInLoopFormCardProps {
   form: FormRequest;

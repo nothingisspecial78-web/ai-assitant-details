@@ -1,4 +1,5 @@
-import type { GuideDef, GuideStep } from '@ai-assistant/core';
+import type { GuideDef, GuideStep } from '../../index.ts';
+import { buildAssistantApiUrl } from '../utils/apiEndpoint.ts';
 import { TargetResolver } from './TargetResolver.ts';
 import { VoiceController } from './VoiceController.ts';
 
@@ -247,12 +248,14 @@ export class GuideEngine {
         const token = await this.options.getAuthToken();
         if (token) headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
       }
-      const base = (this.options.apiUrl || '').replace(/\/$/, '');
-      await fetch(`${base}/api/assistant/guides/${encodeURIComponent(guideId)}/progress`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ guideId, stepId, status }),
-      });
+      await fetch(
+        buildAssistantApiUrl(this.options.apiUrl, `/api/assistant/guides/${encodeURIComponent(guideId)}/progress`),
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ guideId, stepId, status }),
+        }
+      );
     } catch {
       // non-blocking telemetry
     }

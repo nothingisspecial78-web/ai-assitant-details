@@ -1,18 +1,26 @@
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { logger } from '../config.ts';
-import type { ProfileRegistry } from '../profiles/loader.ts';
-import type { Embedder } from '../rag/embedder.ts';
-import { ingestAllProfiles, ingestAppDocs } from '../rag/retriever.ts';
-import type { VectorStore } from '../rag/store.ts';
-import type { ResponseCache } from '../security/limits.ts';
+import type { Embedder } from '../../core/providers/rag/embedder.ts';
+import { chunkMarkdown } from '../../core/providers/rag/chunker.ts';
+import type { VectorStore } from '../../core/providers/rag/store.ts';
+import type { ResponseCache } from '../../core/security/limits.ts';
+import { getRegisteredKitAdapter } from '../auth.ts';
 
 const IngestBodySchema = z.object({
   appId: z.string().min(1).optional(),
+  docs: z
+    .array(
+      z.object({
+        source: z.string().min(1),
+        content: z.string().min(1),
+        visibility: z.enum(['all', 'manager', 'admin']).optional(),
+      })
+    )
+    .optional(),
 });
 
 export function createIngestRouter(params: {
-  profiles: ProfileRegistry;
   embedder: Embedder;
   vectorStore: VectorStore;
   cache: ResponseCache;
@@ -26,33 +34,37 @@ export function createIngestRouter(params: {
       return;
     }
 
-    const { appId } = parsed.data;
+    const adapter = getRegisteredKitAdapter(parsed.data.appId);
+    const appId = parsed.data.appId || adapter?.app?.id || 'default-app';
+
     try {
-      if (appId) {
-        if (!params.profiles.getProfile(appId)) {
-          res.status(404).json({ error: `Unknown appId "${appId}".` });
-          return;
-        }
-        const result = await ingestAppDocs({
+      const rawDocs =
+        parsed.data.docs ||
+        (adapter?.knowledge || []).map((k, idx) => ({
+          source: k.id || `knowledge_${idx + 1}.md`,
+          content: `${k.title}\n\n${k.content}`,
+          visibility: 'all' as const,
+        }));
+
+      await params.vectorStore.deleteAppChunks(appId);
+      const allChunks = rawDocs.flatMap((doc) =>
+        chunkMarkdown({
           appId,
-          profiles: params.profiles,
-          embedder: params.embedder,
-          store: params.vectorStore,
-        });
-        params.cache.clearForApp(appId);
-        logger.info(result, 'Ingested app docs');
-        res.json({ ok: true, results: [result] });
-        return;
+          source: doc.source,
+          markdown: doc.content,
+          visibility: doc.visibility,
+        })
+      );
+
+      if (allChunks.length > 0) {
+        const embeddings = await params.embedder.embed(allChunks.map((c) => c.content));
+        const embedded = allChunks.map((c, idx) => ({ ...c, embedding: embeddings[idx] || [] }));
+        await params.vectorStore.upsertChunks(appId, embedded);
       }
 
-      const results = await ingestAllProfiles({
-        profiles: params.profiles,
-        embedder: params.embedder,
-        store: params.vectorStore,
-      });
-      for (const r of results) params.cache.clearForApp(r.appId);
-      logger.info({ results }, 'Ingested all profile docs');
-      res.json({ ok: true, results });
+      params.cache.clearForApp(appId);
+      logger.info({ appId, docsCount: rawDocs.length, chunksCount: allChunks.length }, 'Ingested app docs');
+      res.json({ ok: true, results: [{ appId, docsCount: rawDocs.length, chunksCount: allChunks.length }] });
     } catch (err) {
       logger.error({ err }, 'Ingestion failed');
       res.status(500).json({ error: 'Document ingestion failed.' });

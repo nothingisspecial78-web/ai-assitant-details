@@ -10,8 +10,8 @@ import type {
   GuideStep,
   RightClickContext,
   WidgetBillingStatus,
-} from '@ai-assistant/core';
-import { matchClarificationReply, shouldTriggerGuideMode } from '@ai-assistant/core';
+} from '../index.ts';
+import { matchClarificationReply, shouldTriggerGuideMode } from '../index.ts';
 import { AgentCursorOverlay } from './components/AgentCursorOverlay.tsx';
 import { AssistantAvatar3D } from './components/AssistantAvatar3D.tsx';
 import { Composer } from './components/Composer.tsx';
@@ -29,6 +29,7 @@ import { useChatStorage } from './hooks/useChatStorage.ts';
 import { useChatStream } from './hooks/useChatStream.ts';
 import { type StartGuideOptions, useGuideCoBrowser } from './hooks/useGuideCoBrowser.ts';
 import { ensureWidgetStyles } from './styles.ts';
+import { buildAssistantApiUrl } from './utils/apiEndpoint.ts';
 import { parseJsonSafely } from './utils/safeFetchJson.ts';
 
 function resolveWebAppName(appName: string | undefined, title: string, appId: string): string {
@@ -74,9 +75,29 @@ export interface AssistantWidgetTheme {
   position?: 'right' | 'left';
 }
 
+export interface AssistantWidgetSession {
+  userId?: string;
+  orgId?: string;
+  organizationId?: string;
+  role?: string;
+  displayName?: string;
+  sectorId?: string;
+}
+
 export interface AssistantWidgetProps {
-  appId: string;
-  apiUrl: string;
+  /** Required unless `config` (`config.app.id`) is supplied */
+  appId?: string;
+  /** Base API URL (e.g. `""`, `"/api/assistant"`, `"https://api.example.com"`) */
+  apiUrl?: string;
+  /** Alias for `apiUrl` */
+  apiEndpoint?: string;
+  /** Optional 12-key Adapter configuration object */
+  config?: {
+    app?: { id?: string; name?: string; theme?: { colors?: { primary?: string; primaryText?: string; accent?: string; surface?: string; text?: string } } };
+    pages?: Array<{ route?: string; routePatterns?: string[]; pageName?: string; title?: string }>;
+  };
+  /** Optional verified session info shorthand */
+  session?: AssistantWidgetSession;
   appName?: string;
   userKey?: string;
   userLabel?: string;
@@ -98,27 +119,75 @@ export interface AssistantWidgetProps {
 }
 
 export function AssistantWidget({
-  appId,
-  apiUrl,
-  appName,
-  userKey,
-  userLabel,
+  appId: rawAppId,
+  apiUrl: rawApiUrl,
+  apiEndpoint,
+  config,
+  session,
+  appName: rawAppName,
+  userKey: rawUserKey,
+  userLabel: rawUserLabel,
   currentPath,
   currentPageTitle,
   getPageId,
   getAuthToken,
-  getAppState,
-  getAvailableRoutes,
+  getAppState: rawGetAppState,
+  getAvailableRoutes: rawGetAvailableRoutes,
   getAppContext,
   onAppCommand,
-  title = 'Khazna AI',
+  title: rawTitle,
   suggestions,
-  theme,
+  theme: rawTheme,
   rtl = false,
   enabled = true,
   onActionCompleted,
   onExportDownloaded,
 }: AssistantWidgetProps) {
+  const appId = rawAppId || config?.app?.id || 'default-app';
+  const apiUrl = rawApiUrl ?? apiEndpoint ?? '';
+  const appName = rawAppName || config?.app?.name;
+  const userKey = rawUserKey || session?.userId;
+  const userLabel = rawUserLabel || session?.displayName;
+  const title = rawTitle || (appName ? `${appName} Assistant` : 'AI Assistant');
+  const theme = useMemo<AssistantWidgetTheme | undefined>(() => {
+    const cfgColors = config?.app?.theme?.colors;
+    if (!rawTheme && !cfgColors) return undefined;
+    return {
+      primaryColor: rawTheme?.primaryColor || cfgColors?.primary,
+      primaryTextColor: rawTheme?.primaryTextColor || cfgColors?.primaryText,
+      accentColor: rawTheme?.accentColor || cfgColors?.accent,
+      surfaceColor: rawTheme?.surfaceColor || cfgColors?.surface,
+      textColor: rawTheme?.textColor || cfgColors?.text,
+      position: rawTheme?.position,
+    };
+  }, [rawTheme, config]);
+
+  const getAppState = useMemo(() => {
+    if (!rawGetAppState && !session) return undefined;
+    return () => ({
+      ...(session ? {
+        role: session.role,
+        activeOrgId: session.organizationId || session.orgId,
+        organizationId: session.organizationId || session.orgId,
+        sectorId: session.sectorId,
+        userId: session.userId,
+        displayName: session.displayName,
+      } : {}),
+      ...(rawGetAppState ? rawGetAppState() : {}),
+    });
+  }, [rawGetAppState, session]);
+
+  const getAvailableRoutes = useMemo(() => {
+    if (rawGetAvailableRoutes) return rawGetAvailableRoutes;
+    if (!config?.pages?.length) return undefined;
+    return (): AvailableRouteHint[] =>
+      (config.pages || [])
+        .map((p) => ({
+          route: p.route || p.routePatterns?.[0] || '/',
+          label: p.pageName || p.title || p.route || 'Page',
+        }))
+        .filter((r) => Boolean(r.route));
+  }, [rawGetAvailableRoutes, config]);
   const [open, setOpen] = useState(false);
   const [inspecting, setInspecting] = useState(false);
   const [agentCursorActive, setAgentCursorActive] = useState(false);
@@ -213,12 +282,35 @@ export function AssistantWidget({
       const st = getAppStateRef.current?.();
       const orgIdParam = typeof st?.activeOrgId === 'string' && st.activeOrgId ? st.activeOrgId : 'demo';
       const res = await fetch(
-        `${apiUrl.replace(/\/$/, '')}/api/assistant/billing/status?orgId=${encodeURIComponent(orgIdParam)}`,
+        buildAssistantApiUrl(
+          apiUrl,
+          `/api/assistant/billing/status?orgId=${encodeURIComponent(orgIdParam)}`
+        ),
         { headers }
       );
       if (res.ok) {
-        const data = (await res.json()) as WidgetBillingStatus;
-        setBillingStatus(data);
+        const data = (await res.json()) as WidgetBillingStatus & {
+          monthlyAllowance?: number;
+          credits?: number;
+        };
+        const allowance =
+          typeof data.creditsMonthlyAllowance === 'number'
+            ? data.creditsMonthlyAllowance
+            : typeof data.monthlyAllowance === 'number'
+              ? data.monthlyAllowance
+              : 100;
+        const remaining =
+          typeof data.creditsRemaining === 'number'
+            ? data.creditsRemaining
+            : typeof data.credits === 'number'
+              ? data.credits
+              : allowance;
+        setBillingStatus({
+          ...data,
+          creditsRemaining: remaining,
+          creditsMonthlyAllowance: allowance,
+          isAdmin: typeof data.isAdmin === 'boolean' ? data.isAdmin : true,
+        });
       }
     } catch {
       // ignore transient billing fetch errors
@@ -251,9 +343,12 @@ export function AssistantWidget({
         const headers: Record<string, string> = { 'x-app-id': appId };
         if (token) headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
 
-        const res = await fetch(`${apiUrl.replace(/\/$/, '')}/api/assistant/guides/${encodeURIComponent(guideId)}`, {
-          headers,
-        });
+        const res = await fetch(
+          buildAssistantApiUrl(apiUrl, `/api/assistant/guides/${encodeURIComponent(guideId)}`),
+          {
+            headers,
+          }
+        );
         if (!res.ok) return;
         const { data } = await parseJsonSafely<{ ok?: boolean; guide?: GuideDef }>(res, 'Load guide');
         if (data?.ok && data.guide && guideEngineRef.current) {
@@ -554,7 +649,10 @@ export function AssistantWidget({
         if (token) headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
 
         const res = await fetch(
-          `${apiUrl.replace(/\/$/, '')}/api/assistant/chips?pathname=${encodeURIComponent(reactivePagePath)}&appId=${encodeURIComponent(appId)}&lang=${encodeURIComponent(lang)}`,
+          buildAssistantApiUrl(
+            apiUrl,
+            `/api/assistant/chips?pathname=${encodeURIComponent(reactivePagePath)}&appId=${encodeURIComponent(appId)}&lang=${encodeURIComponent(lang)}`
+          ),
           { headers, signal: controller.signal }
         );
         if (res.ok) {
@@ -984,7 +1082,7 @@ export function AssistantWidget({
                         const token = getAuthToken ? await getAuthToken() : '';
                         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
                         if (token) headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
-                        await fetch(`${apiUrl.replace(/\/$/, '')}/api/assistant/chips/click`, {
+                        await fetch(buildAssistantApiUrl(apiUrl, '/api/assistant/chips/click'), {
                           method: 'POST',
                           headers,
                           body: JSON.stringify({ chipId: matched.id, pageId: reactivePagePath }),
@@ -1020,7 +1118,7 @@ export function AssistantWidget({
                         'x-app-id': appId,
                       };
                       if (token) headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
-                      await fetch(`${apiUrl.replace(/\/$/, '')}/api/assistant/activity/abandoned`, {
+                      await fetch(buildAssistantApiUrl(apiUrl, '/api/assistant/activity/abandoned'), {
                         method: 'POST',
                         headers,
                         body: JSON.stringify({
@@ -1050,7 +1148,7 @@ export function AssistantWidget({
                           'x-app-id': appId,
                         };
                         if (token) headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
-                        await fetch(`${apiUrl.replace(/\/$/, '')}/api/assistant/activity/abandoned`, {
+                        await fetch(buildAssistantApiUrl(apiUrl, '/api/assistant/activity/abandoned'), {
                           method: 'POST',
                           headers,
                           body: JSON.stringify({

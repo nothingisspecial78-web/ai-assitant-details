@@ -78,31 +78,45 @@ Follow these steps in strict chronological order.
 ### Step 6: Mount Server Routes & Middleware
 - [ ] In your Express/Node HTTP server entry point:
   ```ts
-  import { createAssistantServerRouter } from './ai-assistant-kit/server/index.ts';
+  import { mountAssistantRouter } from './ai-assistant-kit/server/index.ts';
   import { myAppAdapter } from './ai-assistant-kit/adapter/app.config.ts';
 
-  app.use('/api/assistant', createAssistantServerRouter({ adapter: myAppAdapter }));
+  // Automatically mounts /chat, /guide-step, /guides, /chips, /billing,
+  // /payments, /upload, /actions, /transcribe, /health, and /fonts
+  mountAssistantRouter(app, '/api/assistant', myAppAdapter);
   ```
-- [ ] Mount the raw body webhook handler for Razorpay:
+- [ ] (Next.js App Router) Create `app/api/assistant/[...route]/route.ts`:
   ```ts
-  import { createPaymentWebhookHandler } from './ai-assistant-kit/core/payments/index.ts';
-  app.post('/api/assistant/payments/webhook', express.raw({ type: 'application/json' }), createPaymentWebhookHandler());
+  import { createAssistantNextHandler } from '@/ai-assistant-kit/server/index.ts';
+  import { myAppAdapter } from '@/ai-assistant-kit/adapter/app.config.ts';
+
+  const handler = createAssistantNextHandler({ config: myAppAdapter });
+  export { handler as GET, handler as POST };
   ```
 
 ---
 
 ### Step 7: Mount UI Widget & Context Menu
-- [ ] In your root React layout / shell (`App.tsx` or `RootLayout.tsx`):
+- [ ] In your root React layout / shell (`App.tsx` or `RootLayout.tsx`) — right-click context menu support is built directly into `<AssistantWidget />`:
   ```tsx
-  import { AssistantWidget, ContextMenuWrapper } from './ai-assistant-kit/core/ui/index.ts';
+  import { AssistantWidget } from './ai-assistant-kit/index.ts';
   import { myAppAdapter } from './ai-assistant-kit/adapter/app.config.ts';
 
   export function RootLayout({ children }) {
     return (
-      <ContextMenuWrapper>
+      <>
         {children}
-        <AssistantWidget adapter={myAppAdapter} />
-      </ContextMenuWrapper>
+        <AssistantWidget
+          config={myAppAdapter}
+          apiUrl="/api/assistant"
+          session={{
+            userId: currentUser.id,
+            organizationId: currentUser.orgId,
+            role: currentUser.role,
+            displayName: currentUser.name,
+          }}
+        />
+      </>
     );
   }
   ```

@@ -1,4 +1,4 @@
-import type { GuideStepTarget } from '@ai-assistant/core';
+import type { GuideStepTarget } from '../../index.ts';
 
 export interface ResolvedTarget {
   element: HTMLElement | null;

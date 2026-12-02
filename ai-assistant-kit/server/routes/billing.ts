@@ -2,9 +2,9 @@ import { Router, type Response } from 'express';
 import { z } from 'zod';
 import type { AuthedRequest } from '../auth.ts';
 import type { ServerConfig } from '../config.ts';
-import { isAdminOrOwnerRole, isDevPlanSwitchAllowed } from '../billing/config.ts';
-import type { OrgCreditStore } from '../billing/creditStore.ts';
-import { extractAccessScope } from '../security/scope.ts';
+import { isAdminOrOwnerRole, isDevPlanSwitchAllowed } from '../../core/credits/config.ts';
+import type { OrgCreditStore } from '../../core/credits/creditStore.ts';
+import { extractAccessScope } from '../../core/security/scope.ts';
 
 const SubscribeBodySchema = z.object({
   appId: z.string().optional(),

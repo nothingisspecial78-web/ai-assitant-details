@@ -25,7 +25,7 @@ export const DeclarativeToolSchema = z.object({
 });
 
 export const AppProfileSchema = z.object({
-  appId: z.string().min(1).regex(/^[a-z0-9-]+$/),
+  appId: z.string().min(1).regex(/^[a-zA-Z0-9-_]+$/),
   displayName: z.string().min(1),
   systemPrompt: z.string().min(1),
   languages: z.array(z.string()).min(1).default(['en']),
@@ -149,7 +149,7 @@ export const FormRequestSchema = z.object({
 export type FormRequest = z.infer<typeof FormRequestSchema>;
 
 export const ChatRequestSchema = z.object({
-  appId: z.string().min(1).regex(/^[a-z0-9-]+$/),
+  appId: z.string().min(1).regex(/^[a-zA-Z0-9-_]+$/),
   messages: z.array(ChatMessageSchema).min(1).max(50),
   context: RightClickContextSchema.optional(),
   contexts: z.array(RightClickContextSchema).max(5).optional(),

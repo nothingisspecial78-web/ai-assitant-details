@@ -10,7 +10,7 @@ import {
   SquarePen,
   X,
 } from 'lucide-react';
-import type { WidgetBillingStatus } from '@ai-assistant/core';
+import type { WidgetBillingStatus } from '../../index.ts';
 
 export interface PanelProps {
   open: boolean;
@@ -209,8 +209,8 @@ export function Panel({
                 }
               >
                 <span>
-                  {billingStatus.isAdmin
-                    ? `${billingStatus.creditsRemaining} / ${billingStatus.creditsMonthlyAllowance} credits`
+                  {billingStatus.isAdmin !== false
+                    ? `${billingStatus.creditsRemaining ?? 100} / ${billingStatus.creditsMonthlyAllowance ?? 100} credits`
                     : 'Free · Admin only'}
                 </span>
               </button>

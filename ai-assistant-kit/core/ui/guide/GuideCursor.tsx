@@ -14,7 +14,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { GuideStepResponse } from '@ai-assistant/core';
+import type { GuideStepResponse } from '../../index.ts';
 import { useVoiceInput } from '../hooks/useVoiceInput.ts';
 import { computeGuideCursorLayout, type LayoutRectLike } from './guidePositioning.ts';
 
@@ -149,7 +149,7 @@ export function GuideCursor({
   active,
   appName = 'App',
   apiUrl = '',
-  appId = 'khazna-ledger',
+  appId = 'default-app',
   language = 'en',
   getAuthToken,
   stepNumber,

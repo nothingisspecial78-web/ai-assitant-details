@@ -14,7 +14,7 @@ import {
   Sparkles,
   AlertTriangle,
 } from 'lucide-react';
-import type { GuideDef, GuideStep } from '@ai-assistant/core';
+import type { GuideDef, GuideStep } from '../../index.ts';
 import { GuideAvatarController } from './GuideAvatarController.ts';
 
 export interface GuideOverlayProps {

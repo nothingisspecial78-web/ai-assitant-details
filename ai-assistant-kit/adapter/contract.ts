@@ -4,21 +4,18 @@ import type {
   AppConfig,
   AuthConfig,
   EntityDefinition,
-  EntityFieldSpec,
   FeaturesConfig,
   KnowledgeDoc,
   PageAction,
-  PageConfig,
   PlansConfig,
-  RoleDefinition,
   ThemeConfig,
 } from '../core/config/schema.ts';
 import type {
   AssistantEntityConfig,
-  EntityFieldSpec as LegacyEntityFieldSpec,
+  EntityFieldSpec,
+  PageActionConfig,
   ScopedEntityDef,
 } from '../core/entityRegistry.ts';
-import type { SheetTemplate } from '../core/schemas.ts';
 
 /**
  * Runtime session context passed into adapter scope predicates and entity handlers.
@@ -44,9 +41,6 @@ export type RoleScopePredicate<TRecord = Record<string, unknown>> = (
   record: TRecord
 ) => boolean;
 
-/**
- * Normalized entity record returned by adapter query/get/search handlers.
- */
 export type AdapterRecord = Record<string, unknown>;
 
 export interface AdapterEntityQueryFilters {
@@ -57,9 +51,23 @@ export interface AdapterEntityQueryFilters {
   offset?: number;
 }
 
-/**
- * Spec Section 4 #4: Entities definition with per-role scope predicates and live handlers.
- */
+export interface AdapterEntityFieldDef {
+  key: string;
+  label: string;
+  type?: string;
+  format?: 'text' | 'currency' | 'date' | 'array' | 'boolean';
+  required?: boolean;
+  searchable?: boolean;
+  detail?: boolean;
+  sensitive?: boolean;
+}
+
+export interface AdapterDisplayFieldDef {
+  key: string;
+  label: string;
+  format?: 'text' | 'currency' | 'date' | 'array' | 'boolean';
+}
+
 export interface AdapterEntityDef<TRecord extends AdapterRecord = AdapterRecord> {
   name: string;
   label: string;
@@ -68,10 +76,10 @@ export interface AdapterEntityDef<TRecord extends AdapterRecord = AdapterRecord>
   idField: string;
   nameField: string;
   nameLabel?: string;
-  fields: Array<EntityFieldSpec & { searchable?: boolean; detail?: boolean; sensitive?: boolean }>;
+  fields: AdapterEntityFieldDef[];
   searchableFields: string[];
-  displayFields: EntityFieldSpec[];
-  detailFields?: EntityFieldSpec[];
+  displayFields: AdapterDisplayFieldDef[];
+  detailFields?: AdapterDisplayFieldDef[];
   defaultExportColumns?: string[];
   sensitiveFields?: string[];
   relations?: Array<{
@@ -84,7 +92,6 @@ export interface AdapterEntityDef<TRecord extends AdapterRecord = AdapterRecord>
   sectorField?: string;
   ownerIdField?: string;
   roleField?: string;
-  /** Semantic keywords / domain aliases used by the intent & query engine (no hardcoded core strings). */
   keywords?: string[];
   visibilityRules: Record<string, 'all' | 'org' | 'sector' | 'self' | 'none'>;
   scopePredicates?: Record<string, RoleScopePredicate<TRecord>>;
@@ -93,17 +100,37 @@ export interface AdapterEntityDef<TRecord extends AdapterRecord = AdapterRecord>
   search?: (ctx: AdapterSessionContext, text: string) => Promise<TRecord[]> | TRecord[];
 }
 
-export interface AdapterRoleDef extends RoleDefinition {
+export interface AdapterRoleDef {
   id: string;
+  name?: string;
   label: string;
   level: number;
   authMethod?: string;
+  description?: string;
   scopeDescription: string;
+  permissions?: string[];
+  canExport?: boolean;
+  canImport?: boolean;
+  canExecuteActions?: boolean;
 }
 
-export interface AdapterPageDef extends PageConfig {
+export interface AdapterPageChipDef {
+  id: string;
+  text: string;
+  textMl?: string;
+  prompt?: string;
+  roles?: string[];
+}
+
+export interface AdapterPageDef {
+  pageId?: string;
   route: string;
+  routePatterns?: string[];
   pageName: string;
+  title?: string;
+  description?: string;
+  actions?: PageAction[];
+  chips?: AdapterPageChipDef[];
   guideAnchorIds?: string[];
 }
 
@@ -151,9 +178,30 @@ export interface AdapterToolDef {
   }>;
 }
 
-export interface AdapterImportTemplateDef extends SheetTemplate {
+export interface AdapterImportColumnDef {
+  key: string;
+  label: string;
+  aliases?: string[];
+  type: 'string' | 'number' | 'email' | 'date' | 'enum' | 'currency';
+  required?: boolean;
+  enumValues?: string[];
+  min?: number;
+  max?: number;
+  minLength?: number;
+  maxLength?: number;
+  pattern?: string;
+}
+
+export interface AdapterImportTemplateDef {
+  templateId?: string;
+  id?: string;
+  name?: string;
+  label?: string;
+  description?: string;
+  targetTool?: string;
   allowedRoles?: string[];
   areaAliases?: string[];
+  columns: AdapterImportColumnDef[];
 }
 
 export interface AdapterExportColumnDef {
@@ -214,13 +262,10 @@ export interface AdapterScopeGuardConfig {
   offTopicRefusal: string;
 }
 
-/**
- * COMPLETE 12-KEY ADAPTER CONTRACT (Spec Section 4)
- * The ONLY contract a new host application must fill in inside `ai-assistant-kit/adapter/`.
- */
 export interface AssistantKitAdapter {
   /** 1. App metadata, default languages, logo & theme tokens */
-  app: AppConfig & {
+  app: Omit<AppConfig, 'scopeRules'> & {
+    scopeRules?: string;
     shortDescription: string;
     theme: ThemeConfig;
     personalizationExamples?: {
@@ -263,8 +308,11 @@ export function defineAssistantAdapter(adapter: AssistantKitAdapter): AssistantK
   return adapter;
 }
 
+/** Convenience alias matching integration documentation & starter configs. */
+export const defineAssistantConfig = defineAssistantAdapter;
+
 /**
- * Projects the 12-key Adapter Contract down to the legacy `AssistantEntityConfig` shape
+ * Projects the 12-key Adapter Contract down to `AssistantEntityConfig`
  * consumed by chips, entityRegistry, and server routing.
  */
 export function toAssistantEntityConfig(adapter: AssistantKitAdapter): AssistantEntityConfig {
@@ -288,19 +336,38 @@ export function toAssistantEntityConfig(adapter: AssistantKitAdapter): Assistant
       scopeField: e.sectorField,
       ownerIdField: e.ownerIdField,
       searchableFields: e.searchableFields,
-      displayFields: e.displayFields as LegacyEntityFieldSpec[],
-      detailFields: e.detailFields as LegacyEntityFieldSpec[] | undefined,
+      displayFields: e.displayFields.map((d) => ({
+        key: d.key,
+        label: d.label,
+        format: d.format || 'text',
+      })) as EntityFieldSpec[],
+      detailFields: e.detailFields?.map((d) => ({
+        key: d.key,
+        label: d.label,
+        format: d.format || 'text',
+      })) as EntityFieldSpec[] | undefined,
       visibilityRules: mappedVisibility,
       keywords: e.keywords,
     };
   });
 
-  const pages = adapter.pages.map((p) => ({
-    pageId: p.pageId,
-    title: p.title,
-    routePatterns: p.routePatterns,
-    actions: p.actions,
-  }));
+  const pages = adapter.pages.map((p) => {
+    const actions: PageActionConfig[] =
+      p.actions ||
+      (p.chips || []).map((c) => ({
+        id: c.id,
+        label: c.text,
+        labelMl: c.textMl,
+        prompt: c.prompt || c.text,
+        roles: c.roles,
+      }));
+    return {
+      pageId: p.pageId || p.route || 'page',
+      title: p.title || p.pageName,
+      routePatterns: p.routePatterns && p.routePatterns.length > 0 ? p.routePatterns : [p.route],
+      actions,
+    };
+  });
 
   return {
     appId: adapter.app.id,
@@ -312,4 +379,4 @@ export function toAssistantEntityConfig(adapter: AssistantKitAdapter): Assistant
   };
 }
 
-export type { ActionDefinition, AiConfig, EntityDefinition, PlansConfig };
+export type { ActionDefinition, AiConfig, EntityDefinition, FeaturesConfig, PlansConfig };

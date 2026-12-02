@@ -2,6 +2,17 @@
 
 All notable changes to the AI Assistant Kit are documented in this file.
 
+## [1.0.1] - 2026-12-02
+
+### Fixed & Improved
+- **Self-Contained Kit Imports (Zero `@ai-assistant/core` Dependency)**: Added `core/index.ts` and `core/guide/definitions.ts` and rewrote all 52 `@ai-assistant/core` imports inside `ai-assistant-kit/` to clean relative imports so external web apps can copy or unzip the kit directly with no workspace aliases.
+- **Complete Drop-In Server Router (`server/index.ts` & `mountAssistantRouter`)**: Wired `createAssistantServerRouter` and `mountAssistantRouter` with ALL F01–F20 routes (`chat`, `guide-step`, `guides`, `chips`, `billing`, `payments`, `upload`, `actions`, `transcribe`, `ingest`, `super-admin`, `health`, and Unicode `/fonts`), aliased cleanly across root, `/api`, and `/api/assistant` prefixes.
+- **Guide Mode Routing Fix (`POST /api/assistant/guide-step`)**: Added `core/ui/utils/apiEndpoint.ts` (`buildAssistantApiUrl`) across `AssistantWidget`, `useChatStream`, `useGuideCoBrowser`, `useVoiceInput`, `Composer`, `GuideEngine`, and `VoiceController` so configuring `apiUrl="/api/assistant"`, `apiUrl="/api"`, or `apiUrl=""` routes cleanly without 404 or double `/api` prefixes.
+- **Gemini Model Fix in Guide & Transcription**: Replaced hardcoded placeholder model string in `server/routes/guideStep.ts` and `server/routes/transcribe.ts` with `process.env.GEMINI_MODEL || 'gemini-2.5-flash'`.
+- **Credit Pill `100 / undefined credits` Fix**: Normalized billing status responses in `AssistantWidget.tsx` and added safe `?? 100` fallback in `Panel.tsx`.
+- **Ergonomic `<AssistantWidget />` & Adapter Contract**: `AssistantWidget` now accepts both explicit props (`appId`, `apiUrl`, `userKey`, `getAuthToken`, etc.) and `{ config, apiUrl, session }` shorthand. Updated `adapter/contract.ts` to support concise page `chips` and column definitions cleanly with zero TypeScript errors.
+- **Node 22/24 Native TypeScript Compatibility**: Removed TS constructor parameter properties in `core/security/limits.ts` so `node --test` runs every server and core module directly.
+
 ## [1.0.0] - 2026-11-17
 
 ### Added

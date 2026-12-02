@@ -14,12 +14,12 @@ import {
   type GuideStepResponse,
   type GuideTroubleshootingContext,
   type PageMapElement,
-} from '@ai-assistant/core';
+} from '../../core/index.ts';
 import { logger, type ServerConfig } from '../config.ts';
-import { checkAndConsume } from '../billing/checkAndConsume.ts';
-import type { OrgCreditStore } from '../billing/creditStore.ts';
-import { extractAccessScope } from '../security/scope.ts';
-import { isPublicAuthContext, isPublicGuideGoalAllowed } from '../llm/publicGuard.ts';
+import { checkAndConsume } from '../../core/credits/checkAndConsume.ts';
+import type { OrgCreditStore } from '../../core/credits/creditStore.ts';
+import { extractAccessScope } from '../../core/security/scope.ts';
+import { isPublicAuthContext, isPublicGuideGoalAllowed } from '../../core/security/publicGuard.ts';
 
 export interface GuideStepRouteDeps {
   cfg: Pick<ServerConfig, 'openRouterApiKey' | 'llmTimeoutMs' | 'jwtSecret'> &
@@ -485,9 +485,10 @@ export async function resolveGuideStepDecision(params: {
         timer = setTimeout(() => reject(new Error('Gemini guide-step timeout')), guideLlmTimeoutMs);
       });
 
+      const geminiModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
       const response = await Promise.race([
         ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: geminiModel,
           contents: [
             {
               role: 'user',
@@ -505,7 +506,7 @@ export async function resolveGuideStepDecision(params: {
       const rawText = response.text || '';
       const parsed = parseGuideJsonResponse(rawText);
       if (parsed) {
-        return finalizeParsedDecision(parsed, 'gemini:gemini-4-hydrogen');
+        return finalizeParsedDecision(parsed, `gemini:${geminiModel}`);
       }
       logger.warn({ rawLen: rawText.length }, 'Gemini guide-step returned non-JSON or empty output');
     } catch (err) {

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { MessageSquare } from 'lucide-react';
-import type { RightClickContext } from '@ai-assistant/core';
+import type { RightClickContext } from '../../index.ts';
 import { useContextCapture } from '../hooks/useContextCapture.ts';
 
 export interface ContextMenuProps {

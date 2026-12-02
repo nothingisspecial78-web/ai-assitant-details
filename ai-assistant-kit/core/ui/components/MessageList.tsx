@@ -21,7 +21,7 @@ import type {
   FormRequest,
   GuideClarificationOption,
   ImportPreviewResult,
-} from '@ai-assistant/core';
+} from '../../index.ts';
 import type { WidgetMessage } from '../hooks/useChatStream.ts';
 import { useVoiceInput } from '../hooks/useVoiceInput.ts';
 import { formatBytes } from '../utils/fileProcessor.ts';

@@ -9,7 +9,7 @@ import {
   type GuideStepResponse,
   type GuideTroubleshootingContext,
   type PageMapElement,
-} from '@ai-assistant/core';
+} from '../../index.ts';
 import {
   findElementByAiId,
   getAvailableRoutes,
@@ -19,6 +19,7 @@ import {
   isSensitiveDomElement,
 } from '../guide/pageMap.ts';
 import { VoiceController } from '../guide/VoiceController.ts';
+import { buildAssistantApiUrl } from '../utils/apiEndpoint.ts';
 import { parseJsonSafely } from '../utils/safeFetchJson.ts';
 
 const POST_REFRESH_STORAGE_KEY = 'aia_guide_post_refresh';
@@ -676,12 +677,11 @@ export function useGuideCoBrowser({
           : {}),
       };
 
-      const base = apiUrl ? apiUrl.replace(/\/$/, '') : '';
       const controller = new AbortController();
       const timeoutId = window.setTimeout(() => controller.abort(), 10000);
       let res: Response;
       try {
-        res = await fetch(`${base}/api/guide-step`, {
+        res = await fetch(buildAssistantApiUrl(apiUrl, '/api/guide-step'), {
           method: 'POST',
           headers,
           body: JSON.stringify(sanitizedPayload),

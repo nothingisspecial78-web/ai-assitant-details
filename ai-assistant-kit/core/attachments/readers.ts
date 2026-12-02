@@ -3,7 +3,7 @@ import {
   BLOCKED_DANGEROUS_EXTENSIONS,
   DEFAULT_UPLOAD_MAX_BYTES,
   type ChatAttachment,
-} from '@ai-assistant/core';
+} from '../index.ts';
 
 export function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '0 B';

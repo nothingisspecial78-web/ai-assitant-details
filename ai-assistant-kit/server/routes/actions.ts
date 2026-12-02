@@ -1,8 +1,9 @@
 import { Router, type Response } from 'express';
-import { ConfirmActionRequestSchema } from '@ai-assistant/core';
+import { ConfirmActionRequestSchema } from '../../core/index.ts';
 import type { AuthedRequest } from '../auth.ts';
 import { logger, type ServerConfig } from '../config.ts';
-import { verifyConfirmationToken, type ActionLogStore } from '../security/confirmation.ts';
+import { verifyConfirmationToken, type ActionLogStore } from '../../core/security/confirmation.ts';
+import { extractAccessScope } from '../../core/security/scope.ts';
 import type { ToolRegistry } from '../tools/registry.ts';
 
 export function createActionsRouter(params: {
@@ -48,7 +49,7 @@ export function createActionsRouter(params: {
       params.cfg.confirmationSecret
     );
 
-    if (!tokenCheck.valid) {
+    if (tokenCheck.valid === false) {
       res.status(403).json({ error: tokenCheck.reason });
       return;
     }
@@ -91,6 +92,7 @@ export function createActionsRouter(params: {
     const pendingArgs = params.actionStore.getPendingArgs(actionId) || action.args;
 
     try {
+      const scope = await extractAccessScope(req, params.cfg);
       const result = await tool.execute(pendingArgs, {
         appId: profile.appId,
         profile,
@@ -99,6 +101,7 @@ export function createActionsRouter(params: {
         cfg: params.cfg,
         actionStore: params.actionStore,
         appState: parsed.data.appState,
+        scope,
       });
 
       const updated = params.actionStore.updateAction(actionId, {

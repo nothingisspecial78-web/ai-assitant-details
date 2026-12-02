@@ -7,7 +7,7 @@ import type {
   ImportValidRow,
   SheetColumnRule,
   SheetTemplate,
-} from '@ai-assistant/core';
+} from '../index.ts';
 import { sanitizeCsvCell } from '../security/sanitize.ts';
 
 function normalizeHeader(header: string): string {

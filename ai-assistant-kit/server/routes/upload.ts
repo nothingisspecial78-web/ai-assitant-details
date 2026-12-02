@@ -9,25 +9,24 @@ import {
   MAX_CHAT_ATTACHMENTS,
   type ChatAttachment,
   type ImportPreviewResult,
-} from '@ai-assistant/core';
-import type { AuthedRequest } from '../auth.ts';
-import type { OrgCreditStore } from '../billing/creditStore.ts';
+  type SheetTemplate,
+} from '../../core/index.ts';
+import { getRegisteredKitAdapter, type AuthedRequest } from '../auth.ts';
+import type { OrgCreditStore } from '../../core/credits/creditStore.ts';
 import { logger, type ServerConfig } from '../config.ts';
-import { inspectFileMagicBytes } from '../files/magicBytes.ts';
-import { parseUploadedDocument } from '../files/parseDocument.ts';
-import { parseSpreadsheetBuffer } from '../files/parseSheet.ts';
+import { inspectFileMagicBytes } from '../../core/import-export/magicBytes.ts';
+import { parseUploadedDocument } from '../../core/import-export/parseDocument.ts';
+import { parseSpreadsheetBuffer } from '../../core/import-export/parseSheet.ts';
 import {
   generateErrorReportCsv,
   generateErrorReportXlsxBuffer,
   validateSpreadsheetRows,
-} from '../files/validate.ts';
-import type { ProfileRegistry } from '../profiles/loader.ts';
-import { createConfirmationToken, type ActionLogStore } from '../security/confirmation.ts';
-import { validateExtensionAndMime } from '../security/sanitize.ts';
-import { extractAccessScope, type AccessScope } from '../security/scope.ts';
+} from '../../core/import-export/validate.ts';
+import { createConfirmationToken, type ActionLogStore } from '../../core/security/confirmation.ts';
+import { validateExtensionAndMime } from '../../core/security/sanitize.ts';
+import { extractAccessScope, type AccessScope } from '../../core/security/scope.ts';
 
-function resolveKhaznaTemplateId(
-  profiles: ProfileRegistry,
+function resolveAdapterTemplate(
   appId: string,
   headers: string[],
   rows: Array<Record<string, unknown>>,
@@ -35,74 +34,84 @@ function resolveKhaznaTemplateId(
   explicitArea: string,
   explicitTemplateId?: string,
   columnOverrides: Record<string, string> = {}
-) {
-  let templateId = explicitTemplateId;
-  if (!templateId && explicitArea && appId === 'khazna-ledger') {
-    if (/\b(managers?|admins?|staff)\b/.test(explicitArea)) templateId = 'khazna-managers';
-    else if (/\b(sectors?|departments?|wings?)\b/.test(explicitArea)) templateId = 'khazna-sectors';
-    else if (/\b(bulk|entry|entries|ledger|transactions?|batch(?:es)?)\b/.test(explicitArea))
-      templateId = 'khazna-bulk-entries';
-    else if (/\b(students?|directory|roster)\b/.test(explicitArea))
-      templateId = 'khazna-students';
+): SheetTemplate | null {
+  const adapter = getRegisteredKitAdapter(appId);
+  const allTemplates: SheetTemplate[] = (adapter?.importTemplates || []).map((t) => ({
+    templateId: t.templateId || t.id || 'import',
+    name: t.name || t.label || 'Spreadsheet Import',
+    description: t.description,
+    targetTool: t.targetTool || 'import',
+    allowedRoles: t.allowedRoles,
+    areaAliases: t.areaAliases,
+    columns: (t.columns || []).map((c) => ({
+      key: c.key,
+      label: c.label,
+      aliases: c.aliases || [],
+      type: c.type === 'currency' ? ('number' as const) : c.type,
+      required: Boolean(c.required),
+      enumValues: c.enumValues,
+      min: c.min,
+      max: c.max,
+      minLength: c.minLength,
+      maxLength: c.maxLength,
+      pattern: c.pattern,
+    })),
+  }));
+  if (allTemplates.length === 0) return null;
+
+  if (explicitTemplateId) {
+    return allTemplates.find((t) => t.templateId === explicitTemplateId) || null;
+  }
+  if (explicitArea) {
+    const areaMatch = allTemplates.find(
+      (t) =>
+        t.templateId.toLowerCase() === explicitArea ||
+        (t.areaAliases || []).some((a) => explicitArea.includes(a.toLowerCase()))
+    );
+    if (areaMatch) return areaMatch;
   }
 
-  let template = profiles.getTemplate(appId, templateId);
-  if (!template) return null;
-
-  if (!templateId && !explicitArea && appId === 'khazna-ledger') {
-    const allTemplates = profiles.getTemplates(appId);
-    if (allTemplates.length > 1) {
-      let bestTpl = template;
-      let bestScore = -1;
-      for (const cand of allTemplates) {
-        const candPreview = validateSpreadsheetRows({
-          uploadId: 'probe',
-          appId,
-          fileName: 'probe.xlsx',
-          template: cand,
-          headers,
-          rows: rows.slice(0, 5),
-          totalRows,
-          truncated: false,
-          columnOverrides,
-        });
-        const reqCols = cand.columns.filter((c) => c.required);
-        const matchedReq = reqCols.filter((rc) =>
-          candPreview.columnMapping.some((m) => m.expectedKey === rc.key && m.confidence !== 'missing')
-        ).length;
-        const matchedAll = candPreview.columnMapping.filter((m) => m.confidence !== 'missing').length;
-        const score =
-          matchedReq * 10 +
-          matchedAll * 2 +
-          (reqCols.length > 0 && matchedReq === reqCols.length ? 20 : 0);
-        if (score > bestScore) {
-          bestScore = score;
-          bestTpl = cand;
-        }
-      }
-      template = bestTpl;
+  let bestTpl = allTemplates[0];
+  let bestScore = -1;
+  for (const cand of allTemplates) {
+    const candPreview = validateSpreadsheetRows({
+      uploadId: 'probe',
+      appId,
+      fileName: 'probe.xlsx',
+      template: cand,
+      headers,
+      rows: rows.slice(0, 5),
+      totalRows,
+      truncated: false,
+      columnOverrides,
+    });
+    const reqCols = cand.columns.filter((c) => c.required);
+    const matchedReq = reqCols.filter((rc) =>
+      candPreview.columnMapping.some((m) => m.expectedKey === rc.key && m.confidence !== 'missing')
+    ).length;
+    const matchedAll = candPreview.columnMapping.filter((m) => m.confidence !== 'missing').length;
+    const score =
+      matchedReq * 10 +
+      matchedAll * 2 +
+      (reqCols.length > 0 && matchedReq === reqCols.length ? 20 : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      bestTpl = cand;
     }
   }
-
-  return template;
+  return bestTpl;
 }
 
 function checkSpreadsheetRolePermission(
-  appId: string,
-  scope: AccessScope,
-  templateId: string
+  template: SheetTemplate,
+  scope: AccessScope
 ): string | undefined {
-  if (appId !== 'khazna-ledger') return undefined;
-  if (scope.role === 'STUDENT' || scope.role === 'PUBLIC') {
-    return 'Student and guest accounts do not have permission to bulk upload spreadsheets.';
-  }
-  if (
-    scope.role === 'SECTOR_MANAGER' &&
-    (templateId === 'khazna-students' ||
-      templateId === 'khazna-managers' ||
-      templateId === 'khazna-sectors')
-  ) {
-    return 'Only College Admin can bulk import Students, Sectors, or Sector Managers. Managers can upload Bulk Ledger Entries for their assigned sector.';
+  if (!template.allowedRoles || template.allowedRoles.length === 0) return undefined;
+  const roleUpper = String(scope.role || '').toUpperCase();
+  if (roleUpper === 'SUPER_ADMIN') return undefined;
+  const allowed = template.allowedRoles.some((r) => r.toUpperCase() === roleUpper);
+  if (!allowed) {
+    return `Your role (${scope.role}) does not have permission to import into "${template.name}".`;
   }
   return undefined;
 }
@@ -116,7 +125,7 @@ function buildPendingImportPreview(params: {
   fileName: string;
   targetArea: string;
   scope: AccessScope;
-  template: NonNullable<ReturnType<ProfileRegistry['getTemplate']>>;
+  template: SheetTemplate;
   headers: string[];
   rows: Array<Record<string, unknown>>;
   totalRows: number;
@@ -149,9 +158,8 @@ function buildPendingImportPreview(params: {
     .map((m) => m.expectedLabel);
 
   const permissionError = checkSpreadsheetRolePermission(
-    params.appId,
-    params.scope,
-    params.template.templateId
+    params.template,
+    params.scope
   );
 
   const formatMatched =
@@ -212,7 +220,6 @@ function buildPendingImportPreview(params: {
 
 export function createUploadRouter(params: {
   cfg: ServerConfig;
-  profiles: ProfileRegistry;
   actionStore: ActionLogStore;
   creditStore?: OrgCreditStore;
 }): Router {
@@ -334,8 +341,7 @@ export function createUploadRouter(params: {
           sheetName: requestedSheet,
         });
 
-        const template = resolveKhaznaTemplateId(
-          params.profiles,
+        const template = resolveAdapterTemplate(
           profile.appId,
           parsed.headers,
           parsed.rows,
@@ -458,17 +464,15 @@ export function createUploadRouter(params: {
       const explicitArea = targetAreaRaw && targetAreaRaw !== 'auto' ? targetAreaRaw : '';
       const columnOverrides = body.columnOverrides || {};
 
-      const template =
-        resolveKhaznaTemplateId(
-          params.profiles,
-          profile.appId,
-          parsed.headers,
-          parsed.rows,
-          parsed.totalRows,
-          explicitArea,
-          explicitArea ? undefined : existingPreview.templateId,
-          columnOverrides
-        ) || params.profiles.getTemplate(profile.appId, existingPreview.templateId);
+      const template = resolveAdapterTemplate(
+        profile.appId,
+        parsed.headers,
+        parsed.rows,
+        parsed.totalRows,
+        explicitArea,
+        explicitArea ? undefined : existingPreview.templateId,
+        columnOverrides
+      );
 
       if (!template) {
         res.status(400).json({ error: 'Import template not found.' });
@@ -602,8 +606,7 @@ export function createUploadRouter(params: {
               mimeType: file.mimetype,
             });
 
-            const template = resolveKhaznaTemplateId(
-              params.profiles,
+            const template = resolveAdapterTemplate(
               profile.appId,
               parsedSheet.headers,
               parsedSheet.rows,

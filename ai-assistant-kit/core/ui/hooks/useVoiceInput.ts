@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { buildAssistantApiUrl } from '../utils/apiEndpoint.ts';
 import { parseJsonSafely } from '../utils/safeFetchJson.ts';
 
 interface SpeechRecognitionAlternativeLike {
@@ -37,7 +38,7 @@ export interface UseVoiceInputOptions {
 
 export function useVoiceInput({
   apiUrl = '',
-  appId = 'khazna-ledger',
+  appId = 'default-app',
   language = 'auto',
   getAuthToken,
   onTranscript,
@@ -109,7 +110,6 @@ export function useVoiceInput({
           try {
             const dataUrl = String(reader.result || '');
             const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-            const baseUrl = apiUrl ? apiUrl.replace(/\/$/, '') : '';
             const headers: Record<string, string> = {
               'Content-Type': 'application/json',
               'x-app-id': appId,
@@ -120,7 +120,7 @@ export function useVoiceInput({
                 headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
               }
             }
-            const res = await fetch(`${baseUrl}/api/transcribe`, {
+            const res = await fetch(buildAssistantApiUrl(apiUrl, '/api/transcribe'), {
               method: 'POST',
               headers,
               body: JSON.stringify({

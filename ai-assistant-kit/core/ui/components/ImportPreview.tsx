@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Columns3, Download, FileSpreadsheet, RotateCcw, SlidersHorizontal } from 'lucide-react';
-import type { ImportPreviewResult } from '@ai-assistant/core';
+import type { ImportPreviewResult } from '../../index.ts';
 
 export interface ImportPreviewProps {
   preview: ImportPreviewResult;

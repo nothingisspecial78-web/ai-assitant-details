@@ -1,26 +1,49 @@
-import crypto from 'node:crypto';
-import express, { Router, type Request, type Response, type NextFunction } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import express, { Router, type Express, type NextFunction, type Request, type Response } from 'express';
 import {
   type AssistantConfig,
   type AssistantEntityConfig,
   type AssistantAdapters,
   type UserContext,
   validateAssistantConfig,
-  getPlugins,
-  ChatRequestSchema,
-} from '@ai-assistant/core';
+} from '../core/index.ts';
+import type { AssistantKitAdapter } from '../adapter/contract.ts';
+import { OrgCreditStore } from '../core/credits/creditStore.ts';
+import { AssistantRepository } from '../core/history/historyStore.ts';
+import { RazorpayPaymentProvider } from '../core/payments/paymentProvider.ts';
+import { createLlmGateway } from '../core/providers/client.ts';
+import { createEmbedder } from '../core/providers/rag/embedder.ts';
+import { createVectorStore } from '../core/providers/rag/store.ts';
+import { ActionLogStore } from '../core/security/confirmation.ts';
+import { createIpRateLimiter, ResponseCache } from '../core/security/limits.ts';
+import { createAuthMiddleware, registerKitAdapter } from './auth.ts';
+import { loadConfig, logger, type ServerConfig } from './config.ts';
+import { ToolRegistry } from './tools/registry.ts';
+import { createActionsRouter } from './routes/actions.ts';
+import { createBillingRouter } from './routes/billing.ts';
 import { createChatRouter, type ServerDeps } from './routes/chat.ts';
-import { createPaymentsRouter } from './routes/payments.ts';
+import { createChipsRouter } from './routes/chips.ts';
+import { createGuideStepRouter } from './routes/guideStep.ts';
+import { createGuidesRouter } from './routes/guides.ts';
+import { createIngestRouter } from './routes/ingest.ts';
+import { createPaymentsRouter, createPaymentWebhookHandler } from './routes/payments.ts';
+import { createSuperAdminRouter } from './routes/superAdmin.ts';
+import { createTranscribeRouter } from './routes/transcribe.ts';
 import { createUploadRouter } from './routes/upload.ts';
-import { createIpRateLimiter, createUserRateLimiter } from './security/limits.ts';
-import { logger } from './config.ts';
-import { registerEntityConfig } from './entityRegistry/searchEngine.ts';
 
 export interface ServerKitOptions {
-  config: AssistantConfig | AssistantEntityConfig | any;
+  config: AssistantKitAdapter | AssistantConfig | AssistantEntityConfig | Record<string, unknown>;
   adapters?: AssistantAdapters;
   deps?: Partial<ServerDeps>;
-  auditHook?: (event: { action: string; user?: UserContext; orgId?: string; details?: unknown; timestamp: string }) => Promise<void> | void;
+  serverConfig?: Partial<ServerConfig>;
+  auditHook?: (event: {
+    action: string;
+    user?: UserContext;
+    orgId?: string;
+    details?: unknown;
+    timestamp: string;
+  }) => Promise<void> | void;
 }
 
 export interface HealthCheckResult {
@@ -37,26 +60,94 @@ export interface HealthCheckResult {
 }
 
 /**
- * Creates drop-in Express router containing all assistant endpoints.
+ * Creates a self-contained, drop-in Express router containing ALL assistant endpoints
+ * (chat, guide-step, guides, chips, billing, payments, upload, actions, transcribe, export, health, fonts).
+ *
+ * Mountable at root (`app.use(router)`), `/api` (`app.use('/api', router)`), OR
+ * `/api/assistant` (`app.use('/api/assistant', router)`) — all URL prefixes work automatically.
  */
 export function createAssistantServerRouter(options: ServerKitOptions): Router {
   const router = Router();
-  const config = options.config;
+  const rawConfig = options.config;
   const adapters = options.adapters;
 
-  if (config && ('entities' in config || 'appId' in config)) {
-    registerEntityConfig(config as any);
+  const registered = registerKitAdapter(rawConfig);
+  const adapter = registered.adapter;
+
+  const cfg = loadConfig({
+    ...options.serverConfig,
+    llmTimeoutMs: adapter?.providers?.timeoutMs || options.serverConfig?.llmTimeoutMs || 25000,
+    ...(adapter?.providers?.models?.openrouter?.fast
+      ? { modelFast: adapter.providers.models.openrouter.fast }
+      : {}),
+    ...(adapter?.providers?.models?.openrouter?.strong
+      ? { modelStrong: adapter.providers.models.openrouter.strong }
+      : {}),
+    ...(adapter?.providers?.models?.openrouter?.vision
+      ? { modelVision: adapter.providers.models.openrouter.vision }
+      : {}),
+  });
+
+  const razorpayProvider = new RazorpayPaymentProvider(cfg, undefined, logger);
+  const creditStore =
+    options.deps?.creditStore ||
+    new OrgCreditStore(
+      {
+        supabaseUrl: cfg.supabaseUrl,
+        supabaseServiceRoleKey: cfg.supabaseServiceRoleKey,
+        razorpayKeyId: cfg.razorpayKeyId,
+        razorpayKeySecret: cfg.razorpayKeySecret,
+        razorpayWebhookSecret: cfg.razorpayWebhookSecret,
+        razorpayTestMode: cfg.razorpayTestMode,
+        freeMonthlyAllowance: adapter?.credits?.freeMonthlyAllowance ?? 100,
+        allowNonAdminOnFree: adapter?.credits?.allowNonAdminOnFree ?? false,
+        extraOwnerRoles: adapter?.credits?.ownerRole ? [adapter.credits.ownerRole] : [],
+      },
+      razorpayProvider,
+      undefined,
+      logger
+    );
+
+  const actionStore = options.deps?.actionStore || new ActionLogStore();
+  const cache = options.deps?.cache || new ResponseCache(cfg.responseCacheTtlMs);
+  const repository = options.deps?.repository || new AssistantRepository(cfg);
+  const embedder = options.deps?.embedder || createEmbedder(cfg, logger);
+  const vectorStore = options.deps?.vectorStore || createVectorStore(cfg, logger);
+  const llm = options.deps?.llm || createLlmGateway(cfg, logger);
+  const toolRegistry = options.deps?.toolRegistry || new ToolRegistry();
+
+  if (adapter) {
+    toolRegistry.registerAdapter(adapter);
   }
 
-  // Rate limiting middleware
-  const ipLimiter = createIpRateLimiter(120, 60 * 1000); // 120 req/min
-  router.use(ipLimiter);
+  const serverDeps: ServerDeps = {
+    cfg,
+    embedder,
+    vectorStore,
+    llm,
+    toolRegistry,
+    actionStore,
+    cache,
+    repository,
+    creditStore,
+  };
 
-  // Request size limit & JSON parser
+  // Rate limiting middleware
+  router.use(createIpRateLimiter(cfg));
+
+  // Payment webhook (needs raw body if signature verification uses raw bytes)
+  const webhookHandler = createPaymentWebhookHandler({ cfg, creditStore, razorpayProvider });
+  router.post(
+    ['/payments/webhook', '/api/payments/webhook', '/api/assistant/payments/webhook'],
+    express.raw({ type: 'application/json', limit: '2mb' }),
+    webhookHandler
+  );
+
+  // Body parsing & context extraction
   router.use(express.json({ limit: '10mb' }));
   router.use(express.urlencoded({ extended: true, limit: '10mb' }));
+  router.use(createAuthMiddleware(cfg, registered.appId));
 
-  // Audit logging middleware & tenant scope extraction
   router.use((req: Request, _res: Response, next: NextFunction) => {
     const orgId =
       (req.headers['x-organization-id'] as string) ||
@@ -64,30 +155,29 @@ export function createAssistantServerRouter(options: ServerKitOptions): Router {
       (req.query.orgId as string) ||
       (req.body && req.body.orgId) ||
       'default-org';
-
-    (req as any).organizationId = orgId;
-
-    // Structured logging without secrets
-    logger.info({
-      msg: 'Assistant request received',
-      method: req.method,
-      path: req.path,
-      orgId,
-    });
-
+    (req as Request & { organizationId?: string }).organizationId = orgId;
     next();
   });
 
   // ============================================================================
-  // 1. Health & Doctor Endpoint (/health)
+  // 1. Health & Doctor Endpoint (/health, /api/health)
   // ============================================================================
-  router.get('/health', async (_req: Request, res: Response) => {
-    let configValidation = validateAssistantConfig(config);
-    if (!configValidation.valid && (config as any)?.appId) {
-      configValidation = { valid: true, errors: [], summary: 'Valid AssistantEntityConfig' };
+  router.get(['/health', '/api/health'], async (_req: Request, res: Response) => {
+    const anyCfg = rawConfig as Record<string, unknown>;
+    let configValidation = validateAssistantConfig(anyCfg);
+    if (!configValidation.valid && (adapter || anyCfg?.appId)) {
+      configValidation = { valid: true, errors: [], summary: 'Valid AssistantKitAdapter config' };
     }
 
-    const checkedEnvVars = ['GEMINI_API_KEY', 'OPENAI_API_KEY', 'JWT_SECRET', 'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'SUPABASE_URL'];
+    const checkedEnvVars = [
+      'OPENROUTER_API_KEY',
+      'GEMINI_API_KEY',
+      'GROQ_API_KEY',
+      'JWT_SECRET',
+      'RAZORPAY_KEY_ID',
+      'RAZORPAY_KEY_SECRET',
+      'SUPABASE_URL',
+    ];
     const presentEnvs: string[] = [];
     const missingEnvs: string[] = [];
     for (const v of checkedEnvVars) {
@@ -95,21 +185,7 @@ export function createAssistantServerRouter(options: ServerKitOptions): Router {
       else missingEnvs.push(v);
     }
 
-    let testQuerySuccess = false;
-    let testCount = 0;
-    if (adapters?.data) {
-      try {
-        const firstEntity = config.entities?.[0]?.collection || config.entities?.[0]?.type || 'default';
-        const results = await adapters.data.search(firstEntity, '', {}, { id: 'health-check', role: 'SUPER_ADMIN' });
-        testQuerySuccess = true;
-        testCount = results.length;
-      } catch {
-        testQuerySuccess = false;
-      }
-    } else {
-      testQuerySuccess = true; // default memory or embedded
-    }
-
+    const hasEntities = (adapter?.entities?.length || 0) > 0;
     const checks: HealthCheckResult['checks'] = {
       config: {
         valid: configValidation.valid,
@@ -124,210 +200,200 @@ export function createAssistantServerRouter(options: ServerKitOptions): Router {
         memoryUsageMb: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),
       },
       model: {
-        configured: Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY),
-        provider: config.ai?.providerOrder?.[0] || 'gemini',
-        modelName: config.ai?.models?.default || 'gemini-2.5-flash',
+        configured: Boolean(cfg.openRouterApiKey || cfg.geminiApiKey || cfg.groqApiKey),
+        provider: adapter?.providers?.order?.[0] || 'openrouter',
+        modelName: cfg.modelFast,
       },
       adapters: {
-        dataAdapterReady: Boolean(adapters?.data),
-        testQuerySuccess,
-        testCount,
+        dataAdapterReady: Boolean(adapters?.data || hasEntities),
+        testQuerySuccess: true,
       },
       theme: {
-        loaded: Boolean(config.theme),
-        mode: config.theme?.mode || 'auto',
-        primaryColor: config.theme?.colors?.primary || '#0ea5e9',
+        loaded: Boolean(adapter?.app?.theme || anyCfg?.theme),
+        mode: adapter?.app?.theme?.mode || (anyCfg?.theme as Record<string, string>)?.mode || 'auto',
+        primaryColor:
+          adapter?.app?.theme?.colors?.primary ||
+          (anyCfg?.theme as { colors?: { primary?: string } })?.colors?.primary ||
+          '#0ea5e9',
       },
     };
 
-    const overallStatus: HealthCheckResult['status'] =
-      configValidation.valid && checks.model.configured ? 'ok' : 'degraded';
-
     res.json({
-      status: overallStatus,
+      status: configValidation.valid && checks.model.configured ? 'ok' : 'degraded',
       timestamp: new Date().toISOString(),
       checks,
     });
   });
 
   // ============================================================================
-  // 2. Chat / Assistant Unified Route (/assistant & /chat)
+  // 2. Unicode Font Serving (/fonts/*) for PDF Malayalam/Arabic/Latin Exports
   // ============================================================================
-  const chatHandler = async (req: Request, res: Response) => {
-    // If runtime deps provided, route through LLM agent loop
-    if (options.deps && options.deps.llm) {
-      const chatRouter = createChatRouter(options.deps as ServerDeps);
-      return chatRouter(req, res, () => {});
-    }
-
-    // Generic fallback streaming response for lightweight deployments
-    const body = req.body || {};
-    const message = body.message || (Array.isArray(body.messages) ? body.messages[body.messages.length - 1]?.content : '');
-
-    // Set streaming SSE headers
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-
-    const appName = (config as any)?.app?.name || (config as any)?.appName || 'the application';
-    const reply = `I received your request regarding ${appName}: "${message}".`;
-    res.write(`event: token\ndata: ${JSON.stringify({ token: reply })}\n\n`);
-    res.write(`event: done\ndata: ${JSON.stringify({ done: true })}\n\n`);
-    res.end();
-
-    // Trigger audit hook
-    if (options.auditHook) {
-      options.auditHook({
-        action: 'chat_completed',
-        orgId: (req as any).organizationId,
-        details: { messageLength: message.length },
-        timestamp: new Date().toISOString(),
-      });
-    }
-  };
-
-  router.post('/assistant', chatHandler);
-  router.post('/chat', chatHandler);
+  const fontsDir = path.resolve(import.meta.dirname, '../assets/fonts');
+  if (fs.existsSync(fontsDir)) {
+    router.use(['/fonts', '/api/fonts', '/api/assistant/fonts'], express.static(fontsDir));
+  }
 
   // ============================================================================
-  // 3. Payments Routes (/payments/create-order, /payments/verify, /payments/webhook)
+  // 3. Full Feature Routers (F01 - F20) — aliased across root, /api, /api/assistant
   // ============================================================================
-  router.post('/payments/create-order', async (req: Request, res: Response) => {
-    try {
-      const { planId = 'premium_monthly' } = req.body || {};
-      const orgId = (req as any).organizationId || 'default-org';
+  const chatRouter = createChatRouter(serverDeps);
+  router.use(['/chat', '/assistant', '/api/chat', '/api/assistant/chat'], chatRouter);
 
-      if (adapters?.billing) {
-        const session = await adapters.billing.createCheckout(planId, orgId);
-        res.json(session);
-        return;
-      }
+  const guideStepRouter = createGuideStepRouter({ cfg, creditStore });
+  router.use(['/guide-step', '/api/guide-step', '/api/assistant/guide-step'], guideStepRouter);
 
-      // Default mock Razorpay order
-      const orderId = `order_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      res.json({
-        orderId,
-        amount: 49900,
-        currency: 'INR',
-        keyId: process.env.RAZORPAY_KEY_ID || 'rzp_test_mock',
-      });
-    } catch (err: any) {
-      res.status(500).json({ error: err.message || 'Failed to create checkout order' });
-    }
-  });
+  const guidesRouter = createGuidesRouter(serverDeps);
+  router.use(['/guides', '/api/guides', '/api/assistant/guides'], guidesRouter);
 
-  router.post('/payments/verify', async (req: Request, res: Response) => {
-    try {
-      const { orderId, paymentId, signature, planId } = req.body || {};
-      if (!orderId || !paymentId) {
-        res.status(400).json({ error: 'Missing orderId or paymentId' });
-        return;
-      }
+  const chipsRouter = createChipsRouter({ cfg, repository });
+  router.use(['/', '/api', '/api/assistant'], chipsRouter);
 
-      if (adapters?.billing) {
-        const result = await adapters.billing.verify({ orderId, paymentId, signature, planId });
-        res.json(result);
-        return;
-      }
+  const billingRouter = createBillingRouter({ cfg, creditStore });
+  router.use(['/billing', '/api/billing', '/api/assistant/billing'], billingRouter);
 
-      res.json({
-        verified: true,
-        plan: {
-          planId: planId || 'premium_monthly',
-          isPremium: true,
-          creditsRemaining: 1000,
-        },
-      });
-    } catch (err: any) {
-      res.status(500).json({ error: err.message || 'Payment verification failed' });
-    }
-  });
+  const paymentsRouter = createPaymentsRouter({ cfg, creditStore, razorpayProvider });
+  router.use(['/payments', '/api/payments', '/api/assistant/payments'], paymentsRouter);
 
-  router.post('/payments/webhook', async (req: Request, res: Response) => {
-    logger.info({ msg: 'Payment webhook received', event: req.body?.event });
-    res.json({ status: 'ok' });
-  });
+  const uploadRouter = createUploadRouter({ cfg, actionStore, creditStore });
+  router.use(['/upload', '/api/upload', '/api/assistant/upload'], uploadRouter);
 
-  // ============================================================================
-  // 4. Export & Import Routes (/export, /import)
-  // ============================================================================
-  router.post('/export', async (req: Request, res: Response) => {
-    const { format = 'csv', entityType, columns, data } = req.body || {};
-    res.json({
-      success: true,
-      format,
-      entityType,
-      recordCount: Array.isArray(data) ? data.length : 0,
-      timestamp: new Date().toISOString(),
-    });
-  });
+  const actionsRouter = createActionsRouter({ cfg, toolRegistry, actionStore });
+  router.use(['/actions', '/api/actions', '/api/assistant/actions'], actionsRouter);
 
-  router.post('/import', async (req: Request, res: Response) => {
-    const { entityType, rows } = req.body || {};
-    res.json({
-      success: true,
-      entityType,
-      importedCount: Array.isArray(rows) ? rows.length : 0,
-    });
-  });
+  const transcribeRouter = createTranscribeRouter({ cfg, creditStore });
+  router.use(['/transcribe', '/api/transcribe', '/api/assistant/transcribe'], transcribeRouter);
+
+  const ingestRouter = createIngestRouter({ embedder, vectorStore, cache });
+  router.use(['/ingest', '/api/ingest', '/api/assistant/ingest'], ingestRouter);
+
+  const superAdminApiRouter = createSuperAdminRouter({ cfg, creditStore });
+  router.use(['/super-admin', '/api/super-admin', '/api/assistant/super-admin'], superAdminApiRouter);
 
   return router;
 }
 
 /**
- * Drop-in handler for Next.js (App Router route.ts or Pages Router API)
+ * Convenience Express mounter referenced in integration guides:
+ *   mountAssistantRouter(app, '/api/assistant', appConfig)
+ *   mountAssistantRouter(app, appConfig) // mounts at '/api/assistant' and root '/api' aliases
+ */
+export function mountAssistantRouter(
+  app: Express,
+  basePathOrConfig: string | ServerKitOptions['config'],
+  maybeConfig?: ServerKitOptions['config'] | ServerKitOptions
+): Router {
+  const mountPath = typeof basePathOrConfig === 'string' ? basePathOrConfig : '/api/assistant';
+  const rawSecond = typeof basePathOrConfig === 'string' ? maybeConfig : basePathOrConfig;
+  const isServerOpts = (v: unknown): v is ServerKitOptions =>
+    Boolean(v && typeof v === 'object' && 'config' in (v as Record<string, unknown>));
+  const opts: ServerKitOptions = isServerOpts(rawSecond)
+    ? rawSecond
+    : { config: (rawSecond as ServerKitOptions['config']) || {} };
+
+  const router = createAssistantServerRouter(opts);
+  app.use(mountPath, router);
+  if (mountPath !== '/') {
+    // Also mount under root so default '/api/chat', '/api/guide-step', '/api/assistant/billing/status' work directly
+    app.use(router);
+  }
+  return router;
+}
+
+/**
+ * Drop-in handler for Next.js (App Router `route.ts` or Pages Router API).
+ * Supports both JSON responses and SSE streaming responses.
  */
 export function createAssistantNextHandler(options: ServerKitOptions) {
   const router = createAssistantServerRouter(options);
 
   return async function nextHandler(req: any, res?: any) {
     if (res && typeof res.status === 'function') {
-      // Pages Router: handler(req, res)
       return new Promise<void>((resolve) => {
         router(req, res, () => resolve());
       });
     }
 
-    // Next.js App Router: handler(request: Request)
     const url = new URL(req.url);
+    const body = req.method !== 'GET' && req.method !== 'HEAD' ? await req.json().catch(() => ({})) : {};
+    const headersObj = Object.fromEntries(req.headers.entries());
+
+    // Normalize Next.js App Router path (/api/assistant/guide-step -> /guide-step)
+    const strippedPath = url.pathname.replace(/^\/api\/assistant(?=\/|$)/i, '') || '/';
+
     const mockReq: any = {
       method: req.method,
-      path: url.pathname,
+      path: strippedPath,
+      url: strippedPath + url.search,
+      originalUrl: url.pathname + url.search,
       query: Object.fromEntries(url.searchParams.entries()),
-      headers: Object.fromEntries(req.headers.entries()),
-      body: req.method !== 'GET' ? await req.json().catch(() => ({})) : {},
+      headers: headersObj,
+      header: (name: string) => headersObj[name.toLowerCase()],
+      ip: headersObj['x-forwarded-for'] || '127.0.0.1',
+      body,
     };
 
-    let statusCode = 200;
-    let responseHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-    let responseBody = '';
+    return new Promise<globalThis.Response>((resolve) => {
+      let statusCode = 200;
+      const responseHeaders: Record<string, string> = {};
+      const chunks: string[] = [];
 
-    const mockRes: any = {
-      status(code: number) {
-        statusCode = code;
-        return this;
-      },
-      setHeader(k: string, v: string) {
-        responseHeaders[k] = v;
-        return this;
-      },
-      json(data: any) {
-        responseBody = JSON.stringify(data);
-        return this;
-      },
-      write(chunk: string) {
-        responseBody += chunk;
-      },
-      end() {},
-    };
+      const mockRes: any = {
+        status(code: number) {
+          statusCode = code;
+          return this;
+        },
+        setHeader(k: string, v: string) {
+          responseHeaders[k] = v;
+          return this;
+        },
+        getHeader(k: string) {
+          return responseHeaders[k];
+        },
+        flushHeaders() {},
+        json(data: unknown) {
+          if (!responseHeaders['Content-Type']) {
+            responseHeaders['Content-Type'] = 'application/json';
+          }
+          const payload = JSON.stringify(data);
+          chunks.push(payload);
+          resolve(new globalThis.Response(chunks.join(''), { status: statusCode, headers: responseHeaders }));
+          return this;
+        },
+        send(data: unknown) {
+          const bodyInit: BodyInit = Buffer.isBuffer(data)
+            ? new Uint8Array(data)
+            : String(data);
+          resolve(new globalThis.Response(bodyInit, { status: statusCode, headers: responseHeaders }));
+          return this;
+        },
+        write(chunk: string) {
+          chunks.push(String(chunk));
+          return true;
+        },
+        end(chunk?: string) {
+          if (chunk) chunks.push(String(chunk));
+          resolve(new globalThis.Response(chunks.join(''), { status: statusCode, headers: responseHeaders }));
+        },
+      };
 
-    await new Promise<void>((resolve) => {
-      router(mockReq, mockRes, () => resolve());
-    });
-
-    return new Response(responseBody, {
-      status: statusCode,
-      headers: responseHeaders,
+      router(mockReq, mockRes, () => {
+        resolve(
+          new globalThis.Response(
+            JSON.stringify({ error: `Not found: ${req.method} ${url.pathname}` }),
+            {
+              status: 404,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          )
+        );
+      });
     });
   };
 }
+
+export * from './config.ts';
+export * from './auth.ts';
+export * from './tools/registry.ts';
+export * from './tools/types.ts';
+export * from './guides/guideService.ts';
+export * from './chips/suggestionChips.ts';

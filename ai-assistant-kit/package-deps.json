@@ -1,41 +1,51 @@
 {
   "name": "ai-assistant-kit",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Self-contained, embeddable multi-tenant AI assistant kit with 3D avatar guide, role scoping, provider fallback, and payment gating",
   "dependencies": {
+    "@floating-ui/dom": {
+      "version": "^1.8.0",
+      "purpose": "Smart floating tooltip and overlay positioning for Guide Mode",
+      "licence": "MIT"
+    },
     "@google/genai": {
       "version": "^3.3.0",
-      "purpose": "Google Gemini official AI SDK for text, vision, and tool calling",
+      "purpose": "Google Gemini official AI SDK for text, vision, guide-step, and transcription",
       "licence": "Apache-2.0"
     },
-    "openai": {
-      "version": "^7.57.0",
-      "purpose": "Universal client for OpenRouter, Groq, and OpenAI-compatible providers",
-      "licence": "Apache-2.0"
+    "@supabase/supabase-js": {
+      "version": "^2.119.0",
+      "purpose": "Supabase client for conversation history, credits, and pgvector embeddings",
+      "licence": "MIT"
+    },
+    "clsx": {
+      "version": "^2.1.1",
+      "purpose": "Utility for constructing conditional className strings",
+      "licence": "MIT"
+    },
+    "docx": {
+      "version": "^9.15.4",
+      "purpose": "Pure JavaScript Word (.docx) document generator",
+      "licence": "MIT"
+    },
+    "exceljs": {
+      "version": "^4.4.0",
+      "purpose": "Styled Excel workbook generator and error report writer",
+      "licence": "MIT"
     },
     "express": {
-      "version": "^4.22.3",
+      "version": "^4.21.2",
       "purpose": "Server-side HTTP router and SSE streaming middleware",
       "licence": "MIT"
     },
-    "razorpay": {
-      "version": "^2.9.8",
-      "purpose": "Official Razorpay SDK for server-side order generation and HMAC signature verification",
+    "express-rate-limit": {
+      "version": "^8.7.4",
+      "purpose": "IP and per-user rate limiting middleware",
       "licence": "MIT"
     },
-    "three": {
-      "version": "^0.187.0",
-      "purpose": "3D rendering engine for animated assistant avatar and guide mode pointer",
-      "licence": "MIT"
-    },
-    "xlsx": {
-      "version": "^0.18.5",
-      "purpose": "SheetJS open-source engine for parsing and exporting Excel spreadsheets",
-      "licence": "Apache-2.0"
-    },
-    "papaparse": {
-      "version": "^5.7.1",
-      "purpose": "Fast in-browser and server CSV parser with streaming support",
+    "jsonwebtoken": {
+      "version": "^9.0.3",
+      "purpose": "Cryptographic JWT session and confirmation verification",
       "licence": "MIT"
     },
     "jspdf": {
@@ -48,9 +58,29 @@
       "purpose": "Tabular layout plugin for jsPDF with automatic page breaking",
       "licence": "MIT"
     },
-    "docx": {
-      "version": "^9.15.4",
-      "purpose": "Pure JavaScript Word (.docx) document generator",
+    "lucide-react": {
+      "version": "^0.546.0",
+      "purpose": "Modern clean icons for chat panel, attachments, exports, and audio controls",
+      "licence": "ISC"
+    },
+    "mammoth": {
+      "version": "^1.13.0",
+      "purpose": "Word (.docx) document text extraction for uploaded attachments",
+      "licence": "BSD-2-Clause"
+    },
+    "multer": {
+      "version": "^2.5.0",
+      "purpose": "Multipart file upload middleware for spreadsheets, images, PDFs, and audio",
+      "licence": "MIT"
+    },
+    "openai": {
+      "version": "^7.57.0",
+      "purpose": "Universal client for OpenRouter, Groq, and OpenAI-compatible providers",
+      "licence": "Apache-2.0"
+    },
+    "papaparse": {
+      "version": "^5.7.1",
+      "purpose": "Fast in-browser and server CSV parser with streaming support",
       "licence": "MIT"
     },
     "pdfjs-dist": {
@@ -58,34 +88,39 @@
       "purpose": "Mozilla PDF text extraction and attachment content parsing",
       "licence": "Apache-2.0"
     },
-    "zod": {
-      "version": "^4.6.7",
-      "purpose": "TypeScript-first schema validation for tool parameters and configurations",
-      "licence": "MIT"
-    },
     "pino": {
       "version": "^10.4.0",
-      "purpose": "Ultra-fast, structured JSON logger with secret redaction",
+      "purpose": "Ultra-fast structured JSON logger with secret redaction",
       "licence": "MIT"
     },
-    "@supabase/supabase-js": {
-      "version": "^2.119.0",
-      "purpose": "Supabase client for conversation history, credits, and pgvector embeddings",
+    "razorpay": {
+      "version": "^2.9.8",
+      "purpose": "Official Razorpay SDK for server-side order generation and HMAC signature verification",
       "licence": "MIT"
     },
-    "lucide-react": {
-      "version": "^0.546.0",
-      "purpose": "Modern clean icons for chat panel, attachments, exports, and audio controls",
-      "licence": "ISC"
-    },
-    "clsx": {
-      "version": "^2.1.1",
-      "purpose": "Utility for constructing conditional className strings",
-      "licence": "MIT"
+    "sharp": {
+      "version": "^0.35.5",
+      "purpose": "Fast image resizing and compression for screenshot diagnosis attachments",
+      "licence": "Apache-2.0"
     },
     "tailwind-merge": {
       "version": "^3.7.0",
       "purpose": "Safely merge Tailwind CSS classes without style conflicts",
+      "licence": "MIT"
+    },
+    "three": {
+      "version": "^0.187.0",
+      "purpose": "3D rendering engine for animated assistant avatar and guide mode pointer",
+      "licence": "MIT"
+    },
+    "xlsx": {
+      "version": "^0.18.5",
+      "purpose": "SheetJS open-source engine for parsing and exporting Excel spreadsheets",
+      "licence": "Apache-2.0"
+    },
+    "zod": {
+      "version": "^4.6.7",
+      "purpose": "TypeScript-first schema validation for tool parameters and configurations",
       "licence": "MIT"
     }
   }

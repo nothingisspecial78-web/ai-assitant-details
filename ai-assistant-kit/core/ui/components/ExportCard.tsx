@@ -9,7 +9,7 @@ import {
   FileText,
   Loader2,
 } from 'lucide-react';
-import type { ExportFormat, ExportFilePayload } from '@ai-assistant/core';
+import type { ExportFormat, ExportFilePayload } from '../../index.ts';
 import { downloadExportFile, formatExportCellValue } from '../utils/clientExport.ts';
 
 export interface ExportCardProps {

@@ -1,4 +1,4 @@
-import type { ExportColumn, ExportFilePayload } from '@ai-assistant/core';
+import type { ExportColumn, ExportFilePayload } from '../index.ts';
 
 export interface GeneratedExportArtifact {
   blob: Blob;

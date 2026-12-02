@@ -5,9 +5,9 @@ import {
   type ExportColumn,
   type ExportFilePayload,
   type ExportFormat,
-} from '@ai-assistant/core';
+} from '../index.ts';
 import type { AccessScope } from '../security/scope.ts';
-import { MAX_EXPORT_ROWS } from '../entityRegistry/queryEngine.ts';
+import { MAX_EXPORT_ROWS } from '../constants.ts';
 
 export type NumericFilterOp = '<' | '<=' | '>' | '>=' | '=' | '!=';
 

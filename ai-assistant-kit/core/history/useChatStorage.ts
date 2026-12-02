@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { PersonalizationSettings } from '@ai-assistant/core';
-import type { WidgetMessage } from './useChatStream.ts';
+import type { PersonalizationSettings } from '../index.ts';
+import type { WidgetMessage } from '../ui/hooks/useChatStream.ts';
 
 export interface ChatThread {
   id: string;

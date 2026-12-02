@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { CursorWaypoint } from '@ai-assistant/core';
+import type { CursorWaypoint } from '../../index.ts';
 
 interface CursorFrame {
   x: number;

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Check, SlidersHorizontal, X } from 'lucide-react';
-import type { PersonalizationSettings } from '@ai-assistant/core';
+import type { PersonalizationSettings } from '../../index.ts';
 
 export interface PersonalizationModalProps {
   value: PersonalizationSettings;
@@ -77,13 +77,13 @@ export function PersonalizationModal({
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
           <label htmlFor="aia-pref-name" style={{ fontSize: '12px', fontWeight: 600, color: 'var(--aia-text)' }}>
-            How should Khazna AI address you?
+            How should the AI Assistant address you?
           </label>
           <input
             id="aia-pref-name"
             data-ai-id="assistant-personalize-name-input"
             type="text"
-            placeholder="e.g. Usthad Kareem, Amina"
+            placeholder="e.g. Alex, Jordan"
             value={draft.displayName || ''}
             onChange={(e) => setDraft((p) => ({ ...p, displayName: e.target.value }))}
             style={{

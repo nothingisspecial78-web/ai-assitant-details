@@ -95,6 +95,8 @@ export const EntityFieldSpecSchema = z.object({
   format: z.enum(['text', 'currency', 'date', 'array', 'boolean']).default('text'),
 });
 
+export type EntityFieldSpec = z.infer<typeof EntityFieldSpecSchema>;
+
 export const EntityDefinitionSchema = z.object({
   type: z.string().min(1, 'Entity type identifier is required'),
   label: z.string().min(1, 'Entity human label is required'),
@@ -134,6 +136,8 @@ export const PageActionSchema = z.object({
   icon: z.string().optional(),
   priority: z.number().optional(),
 });
+
+export type PageAction = z.infer<typeof PageActionSchema>;
 
 export const PageConfigSchema = z.object({
   pageId: z.string().min(1, 'pageId is required'),

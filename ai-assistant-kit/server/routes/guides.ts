@@ -1,7 +1,7 @@
 import { Router, type Response } from 'express';
 import type { AuthedRequest } from '../auth.ts';
 import { guideService } from '../guides/guideService.ts';
-import { extractAccessScope } from '../security/scope.ts';
+import { extractAccessScope } from '../../core/security/scope.ts';
 import type { ServerDeps } from './chat.ts';
 
 // In-memory TTS audio cache: (guideId:stepId:lang) -> Buffer
@@ -54,7 +54,8 @@ export function createGuidesRouter(deps: ServerDeps): Router {
   router.get('/', async (req: AuthedRequest, res: Response) => {
     try {
       const scope = await extractAccessScope(req, deps.cfg, { defaultUnauthenticatedRole: 'PUBLIC' }).catch(() => null);
-      const guides = guideService.getGuidesForScope(scope);
+      const appId = String(req.query.appId || req.headers['x-app-id'] || req.appProfile?.appId || '').trim() || undefined;
+      const guides = guideService.getGuidesForScope(scope, appId);
 
       res.json({
         ok: true,
@@ -77,8 +78,9 @@ export function createGuidesRouter(deps: ServerDeps): Router {
   router.get('/search', async (req: AuthedRequest, res: Response) => {
     try {
       const q = String(req.query.q || '');
+      const appId = String(req.query.appId || req.headers['x-app-id'] || req.appProfile?.appId || '').trim() || undefined;
       const scope = await extractAccessScope(req, deps.cfg, { defaultUnauthenticatedRole: 'PUBLIC' }).catch(() => null);
-      const matches = guideService.searchGuides(q, scope, 8);
+      const matches = guideService.searchGuides(q, scope, 8, appId);
       res.json({ ok: true, matches });
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Failed to search guides' });
@@ -88,9 +90,10 @@ export function createGuidesRouter(deps: ServerDeps): Router {
   // 3. Get single guide detail
   router.get('/:guideId', async (req: AuthedRequest, res: Response) => {
     try {
-      const guideId = req.params.guideId;
+      const guideId = String(req.params.guideId);
+      const appId = String(req.query.appId || req.headers['x-app-id'] || req.appProfile?.appId || '').trim() || undefined;
       const scope = await extractAccessScope(req, deps.cfg, { defaultUnauthenticatedRole: 'PUBLIC' }).catch(() => null);
-      const guide = guideService.getGuideById(guideId, scope);
+      const guide = guideService.getGuideById(guideId, scope, appId);
 
       if (!guide) {
         res.status(404).json({ error: 'Guide not found or not permitted for your role' });

@@ -11,6 +11,7 @@ export const DEFAULT_CONFIRMATION_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const DEFAULT_IMPORT_BATCH_SIZE = 50;
 export const MAX_CHAT_ATTACHMENTS = 5;
 export const DEFAULT_FREE_MONTHLY_CREDITS = 100;
+export const MAX_EXPORT_ROWS = 5000;
 
 export const BLOCKED_DANGEROUS_EXTENSIONS = [
   '.exe',

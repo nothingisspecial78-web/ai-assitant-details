@@ -11,7 +11,8 @@ import type {
   PersonalizationSettings,
   RightClickContext,
   SourceCitation,
-} from '@ai-assistant/core';
+} from '../../index.ts';
+import { buildAssistantApiUrl } from '../utils/apiEndpoint.ts';
 import { parseJsonSafely } from '../utils/safeFetchJson.ts';
 
 export interface WidgetConfirmationState {
@@ -107,8 +108,6 @@ export function useChatStream({
   const handledUiActionsRef = useRef<Set<string>>(new Set());
   const skipNextSyncRef = useRef(false);
   const lastThreadKeyRef = useRef<string | undefined>(threadKey);
-
-  const baseUrl = apiUrl.replace(/\/$/, '');
 
   // Load saved messages whenever user switches thread or userKey
   useEffect(() => {
@@ -347,7 +346,7 @@ export function useChatStream({
 
         let res: Response;
         try {
-          res = await fetch(`${baseUrl}/api/chat`, {
+          res = await fetch(buildAssistantApiUrl(apiUrl, '/api/chat'), {
             method: 'POST',
             headers: {
               ...headers,
@@ -362,7 +361,7 @@ export function useChatStream({
           // Brief pause and 1 idempotent retry for transient keep-alive/dev-server socket drops
           await new Promise((r) => setTimeout(r, 250));
           if (controller.signal.aborted) throw firstNetErr;
-          res = await fetch(`${baseUrl}/api/chat`, {
+          res = await fetch(buildAssistantApiUrl(apiUrl, '/api/chat'), {
             method: 'POST',
             headers: {
               ...headers,
@@ -558,7 +557,7 @@ export function useChatStream({
         }
       }
     },
-    [appId, baseUrl, executeUiAction, getAppState, onActionCompleted, onBillingError, onBillingRefresh, onStartGuide, personalization, resolveHeaders, threadKey]
+    [apiUrl, appId, executeUiAction, getAppState, onActionCompleted, onBillingError, onBillingRefresh, onStartGuide, personalization, resolveHeaders, threadKey]
   );
 
   const sendMessage = useCallback(
@@ -691,7 +690,7 @@ export function useChatStream({
         formData.append('columnOverrides', JSON.stringify(columnOverrides));
       }
 
-      const res = await fetch(`${baseUrl}/api/upload`, {
+      const res = await fetch(buildAssistantApiUrl(apiUrl, '/api/upload'), {
         method: 'POST',
         headers,
         body: formData,
@@ -740,7 +739,7 @@ export function useChatStream({
 
       return data;
     },
-    [appId, baseUrl, getAppState, onBillingError, onBillingRefresh, resolveHeaders]
+    [apiUrl, appId, getAppState, onBillingError, onBillingRefresh, resolveHeaders]
   );
 
   const revalidateUpload = useCallback(
@@ -751,8 +750,10 @@ export function useChatStream({
     ): Promise<ImportPreviewResult> => {
       const headers = await resolveHeaders();
       const currentState = getAppState?.();
-      const res = await fetch(`${baseUrl}/api/upload/${encodeURIComponent(uploadId)}/revalidate`, {
-        method: 'POST',
+      const res = await fetch(
+        buildAssistantApiUrl(apiUrl, `/api/upload/${encodeURIComponent(uploadId)}/revalidate`),
+        {
+          method: 'POST',
         headers: {
           ...headers,
           'Content-Type': 'application/json',
@@ -793,7 +794,7 @@ export function useChatStream({
       );
       return data;
     },
-    [appId, baseUrl, getAppState, resolveHeaders]
+    [apiUrl, appId, getAppState, resolveHeaders]
   );
 
   const confirmAction = useCallback(
@@ -812,8 +813,10 @@ export function useChatStream({
         )
       );
 
-      const res = await fetch(`${baseUrl}/api/actions/${encodeURIComponent(actionId)}/confirm`, {
-        method: 'POST',
+      const res = await fetch(
+        buildAssistantApiUrl(apiUrl, `/api/actions/${encodeURIComponent(actionId)}/confirm`),
+        {
+          method: 'POST',
         headers: {
           ...headers,
           'Content-Type': 'application/json',
@@ -884,7 +887,7 @@ export function useChatStream({
         onActionCompleted(data.action);
       }
     },
-    [appId, baseUrl, executeUiAction, getAppState, onActionCompleted, resolveHeaders]
+    [apiUrl, appId, executeUiAction, getAppState, onActionCompleted, resolveHeaders]
   );
 
   const confirmImportPreview = useCallback(
@@ -898,7 +901,7 @@ export function useChatStream({
       }
       const headers = await resolveHeaders();
       const res = await fetch(
-        `${baseUrl}/api/actions/${encodeURIComponent(preview.actionId)}/confirm`,
+        buildAssistantApiUrl(apiUrl, `/api/actions/${encodeURIComponent(preview.actionId)}/confirm`),
         {
           method: 'POST',
           headers: {
@@ -952,14 +955,16 @@ export function useChatStream({
 
       return { ok: true, summary: data.summary };
     },
-    [appId, baseUrl, executeUiAction, getAppState, onActionCompleted, resolveHeaders]
+    [apiUrl, appId, executeUiAction, getAppState, onActionCompleted, resolveHeaders]
   );
 
   const undoAction = useCallback(
     async (messageId: string, actionId: string): Promise<{ ok: boolean; summary?: string }> => {
       const headers = await resolveHeaders();
-      const res = await fetch(`${baseUrl}/api/actions/${encodeURIComponent(actionId)}/undo`, {
-        method: 'POST',
+      const res = await fetch(
+        buildAssistantApiUrl(apiUrl, `/api/actions/${encodeURIComponent(actionId)}/undo`),
+        {
+          method: 'POST',
         headers: {
           ...headers,
           'Content-Type': 'application/json',
@@ -1008,14 +1013,17 @@ export function useChatStream({
 
       return { ok: true, summary: data.summary };
     },
-    [appId, baseUrl, executeUiAction, onActionCompleted, resolveHeaders]
+    [apiUrl, appId, executeUiAction, onActionCompleted, resolveHeaders]
   );
 
   const downloadErrorCsv = useCallback(
     async (uploadId: string) => {
       const headers = await resolveHeaders();
       const res = await fetch(
-        `${baseUrl}/api/upload/${encodeURIComponent(uploadId)}/errors.csv?appId=${encodeURIComponent(appId)}`,
+        buildAssistantApiUrl(
+          apiUrl,
+          `/api/upload/${encodeURIComponent(uploadId)}/errors.csv?appId=${encodeURIComponent(appId)}`
+        ),
         { headers }
       );
       if (!res.ok) return;
@@ -1029,14 +1037,17 @@ export function useChatStream({
       a.remove();
       URL.revokeObjectURL(url);
     },
-    [appId, baseUrl, resolveHeaders]
+    [apiUrl, appId, resolveHeaders]
   );
 
   const downloadErrorXlsx = useCallback(
     async (uploadId: string) => {
       const headers = await resolveHeaders();
       const res = await fetch(
-        `${baseUrl}/api/upload/${encodeURIComponent(uploadId)}/errors.xlsx?appId=${encodeURIComponent(appId)}`,
+        buildAssistantApiUrl(
+          apiUrl,
+          `/api/upload/${encodeURIComponent(uploadId)}/errors.xlsx?appId=${encodeURIComponent(appId)}`
+        ),
         { headers }
       );
       if (!res.ok) return;
@@ -1050,7 +1061,7 @@ export function useChatStream({
       a.remove();
       URL.revokeObjectURL(url);
     },
-    [appId, baseUrl, resolveHeaders]
+    [apiUrl, appId, resolveHeaders]
   );
 
   const appendGuideClarification = useCallback(

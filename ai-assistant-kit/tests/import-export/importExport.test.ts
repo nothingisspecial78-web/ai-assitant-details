@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeExportFormat, buildExportSlug } from '../../../packages/server/src/tools/exportTools.ts';
+import { normalizeExportFormat, buildExportSlug } from '../../core/import-export/exportTools.ts';
 
 test('Export Format Normalization: Handles valid, synonym, and case variants', () => {
   assert.equal(normalizeExportFormat('excel').format, 'xlsx');

@@ -29,7 +29,7 @@ export interface KitRuntimeConfigLike {
   uploadMaxBytes: number;
   uploadMaxRows: number;
   responseCacheTtlMs: number;
-  profilesDir: string;
+  profilesDir?: string;
   logLevel: string;
   allowDevPlanSwitch: boolean;
   razorpayKeyId: string;

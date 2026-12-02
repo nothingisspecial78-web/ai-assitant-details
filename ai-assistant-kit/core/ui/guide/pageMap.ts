@@ -1,4 +1,4 @@
-import type { AvailableRouteHint, PageMapElement } from '@ai-assistant/core';
+import type { AvailableRouteHint, PageMapElement } from '../../index.ts';
 
 const INTERACTIVE_SELECTOR =
   'button, input, select, textarea, a, [role="tab"], [role="button"], [data-ai-id]';
