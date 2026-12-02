@@ -2,6 +2,14 @@
 
 All notable changes to the AI Assistant Kit are documented in this file.
 
+## [1.0.2] - 2026-12-02
+
+### Added & Enhanced
+- **Automatic Full-App & Database Context Injection (`server/llm/agentLoop.ts`):** `buildAdapterSystemPrompt` automatically exposes every role-permitted database entity (`entities[]` + searchable/display fields), app route (`pages[]`), interactive walkthrough (`guideFlows[]`), custom action (`tools[]`), and import template (`importTemplates[]`) into the agent context while strictly hiding forbidden entities (`Default Deny`).
+- **Automatic Startup Knowledge Ingestion (`server/index.ts`):** `createAssistantServerRouter` automatically chunks and embeds `adapter.knowledge` plus a synthesized App Capabilities & Database Inventory into `vectorStore` at startup.
+- **Filter Fallback in Adapter Queries (`server/entityRegistry/adapterQueryEngine.ts`):** Added server-side post-scope filter evaluation and `limit` slicing for `entities[].query` handlers.
+- **Phase 0 Full Discovery Protocol (`README.md`):** Documented mandatory scanning of all database schemas, routes, forms, and actions when wiring the kit into a new web app.
+
 ## [1.0.1] - 2026-12-02
 
 ### Fixed & Improved

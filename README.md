@@ -10,7 +10,26 @@ A self-contained, app-agnostic **Universal AI Assistant Kit** that drops into **
 Equipped with an interactive Three.js 3D avatar guide (`Guide Mode`), strict server-side role scoping (`Default Deny`), multi-provider automatic failover (`OpenRouter -> Gemini -> Groq`) with circuit breakers, real-time SSE token streaming, multi-format spreadsheet import/export, and Razorpay monetization.
 
 > **For AI Coding Agents Integrating Into a New Web App:**  
-> Read this `README.md` AND [`02_KIT_INTEGRATION_SPEC.md`](02_KIT_INTEGRATION_SPEC.md) completely before writing code. Follow **Quickstart (Steps 1–3)** and **Troubleshooting & Common Pitfalls** below verbatim so every route (`/chat`, `/guide-step`, `/guides`, `/chips`, `/billing/status`, `/payments/*`, `/upload`, `/actions`, `/transcribe`) works on the first run.
+> Read this `README.md` AND [`02_KIT_INTEGRATION_SPEC.md`](02_KIT_INTEGRATION_SPEC.md) completely before writing code. Follow **Phase 0 (Full App & Database Discovery)** and **Quickstart (Steps 1–3)** below verbatim so the assistant has **live access to 100% of this app's database entities and understands every single feature and workflow**.
+
+---
+
+## 🔍 Phase 0: Mandatory App & Database Discovery (Before Editing Config)
+
+Before writing `ai-assistant-kit/adapter/app.config.ts`, the integrating agent MUST perform a full discovery scan of the host web app:
+
+1. **Discover the Complete Database Schema (100% of tables/collections/models):**
+   - Scan SQL schemas, Prisma/Drizzle/Mongoose/TypeORM models, Supabase tables, Firebase collections, or REST API endpoints.
+   - Map EVERY business table/entity into `entities[]` in `app.config.ts` with live `query(ctx, filters)`, `search(ctx, text)`, and `get(ctx, id)` functions wired directly to your real database/ORM/API — **never leave `return []` stubs**.
+   - Enforce strict **server-side default-deny** `scopePredicates` & `visibilityRules` per role on every entity so lower roles can never read another tenant's or user's rows.
+2. **Discover Every Feature, Page, and Mutation Action (100% feature coverage):**
+   - Scan all frontend routes/views, forms, buttons, modals, imports, exports, and backend API handlers.
+   - Register **every route** in `pages[]` (with `description`, `guideAnchorIds`, and 3 role-aware `chips`).
+   - Register **every backend create/update/approve/delete/toggle operation** as callable tools in `tools[]` calling your real service layer (with `needsConfirmation: true` for write actions).
+   - Register **every key workflow** in `guideFlows[]` and place matching `data-guide-id="..."` attributes on the real DOM controls.
+   - Populate `knowledge[]` with concise documentation explaining every feature, role rule, and workflow in the web app.
+3. **Automatic Assistant Awareness:**
+   - At startup, `mountAssistantRouter` / `createAssistantServerRouter` automatically ingests `adapter.knowledge` plus a generated **App Capabilities & Entity Inventory** into the vector store, and injects every role-permitted database entity, page, guide flow, import template, and custom tool directly into the LLM agent loop (`server/llm/agentLoop.ts`).
 
 ---
 

@@ -61,8 +61,45 @@ function buildAdapterSystemPrompt(params: {
   const adapter = getRegisteredKitAdapter(profile.appId);
   const appName = adapter?.app?.name || profile.displayName || 'this application';
   const roleLabel = scope?.role || 'PUBLIC';
-  const roleDef = adapter?.roles?.find((r) => r.id.toUpperCase() === roleLabel.toUpperCase());
+  const roleUpper = roleLabel.toUpperCase();
+  const roleDef = adapter?.roles?.find((r) => r.id.toUpperCase() === roleUpper);
   const scopeDesc = roleDef?.scopeDescription || `Authorized records for role ${roleLabel}`;
+
+  // Build dynamic app capability & database entity map scoped strictly to the verified user's role
+  let appCatalogBlock = '';
+  if (adapter && roleUpper !== 'PUBLIC') {
+    const visibleEntities = (adapter.entities || []).filter((e) => {
+      const vis =
+        e.visibilityRules?.[roleLabel] ??
+        e.visibilityRules?.[roleUpper] ??
+        e.visibilityRules?.[roleLabel.toLowerCase()];
+      return vis && vis !== 'none';
+    });
+    const entityLines = visibleEntities.map(
+      (e) =>
+        `- entity="${e.name}" (${e.label}): searchable=[${e.searchableFields.join(', ')}], fields=[${e.displayFields.map((f) => f.key).join(', ')}]`
+    );
+    const pageLines = (adapter.pages || []).map(
+      (p) => `- ${p.route} (${p.pageName})${p.description ? `: ${p.description}` : ''}`
+    );
+    const guideLines = (adapter.guideFlows || [])
+      .filter((g) => !g.roles?.length || g.roles.some((r) => r.toUpperCase() === roleUpper || r === '*'))
+      .map((g) => `- guideId="${g.id}": ${g.title}`);
+    const toolLines = (adapter.tools || [])
+      .filter((t) => !t.roles?.length || t.roles.some((r) => r.toUpperCase() === roleUpper || r === '*'))
+      .map((t) => `- ${t.name} (${t.risk}): ${t.description}`);
+    const importLines = (adapter.importTemplates || []).map(
+      (t) => `- ${t.templateId || t.id}: ${t.name || t.label}`
+    );
+
+    const sections: string[] = [];
+    if (entityLines.length > 0) sections.push(`Permitted Database Entities (use query_entities / lookup_entity / export_data):\n${entityLines.join('\n')}`);
+    if (pageLines.length > 0) sections.push(`App Pages & Features:\n${pageLines.join('\n')}`);
+    if (guideLines.length > 0) sections.push(`Available 3D Guide Walkthroughs (use start_guide):\n${guideLines.join('\n')}`);
+    if (toolLines.length > 0) sections.push(`Permitted App Action Tools:\n${toolLines.join('\n')}`);
+    if (importLines.length > 0) sections.push(`Supported Spreadsheet Import Templates:\n${importLines.join('\n')}`);
+    appCatalogBlock = sections.join('\n\n');
+  }
 
   const mergedContexts = contexts && contexts.length > 0 ? contexts : context ? [context] : [];
   const contextBlock =
@@ -92,6 +129,7 @@ function buildAdapterSystemPrompt(params: {
     personalization?.displayName ? `Address the user as "${personalization.displayName}" when greeting.` : '',
     personalization?.customInstructions ? `User preference: ${personalization.customInstructions}` : '',
     appState ? `Active UI state: ${JSON.stringify(appState).slice(0, 600)}` : '',
+    appCatalogBlock,
     langInstr,
     contextBlock,
     docsBlock,

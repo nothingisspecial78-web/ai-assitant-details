@@ -136,7 +136,17 @@ export async function queryAdapterEntity(params: {
 
   const permitted = rawRows
     .filter((row) => isRecordPermittedByEntityScope(target, ctx, row))
-    .map((row) => stripSensitiveFields(target, row));
+    .filter((row) => {
+      if (!filters || Object.keys(filters).length === 0) return true;
+      return Object.entries(filters).every(([fk, fv]) => {
+        if (fv === undefined || fv === null || fv === '') return true;
+        const cell = row[fk];
+        if (cell === undefined || cell === null) return false;
+        return String(cell).toLowerCase().includes(String(fv).toLowerCase());
+      });
+    })
+    .map((row) => stripSensitiveFields(target, row))
+    .slice(0, Math.min(limit, MAX_EXPORT_ROWS));
 
   const columns: ExportColumn[] = (target.displayFields || target.fields || []).map((f) => ({
     key: f.key,

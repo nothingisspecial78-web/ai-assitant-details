@@ -13,6 +13,7 @@ import { OrgCreditStore } from '../core/credits/creditStore.ts';
 import { AssistantRepository } from '../core/history/historyStore.ts';
 import { RazorpayPaymentProvider } from '../core/payments/paymentProvider.ts';
 import { createLlmGateway } from '../core/providers/client.ts';
+import { chunkMarkdown } from '../core/providers/rag/chunker.ts';
 import { createEmbedder } from '../core/providers/rag/embedder.ts';
 import { createVectorStore } from '../core/providers/rag/store.ts';
 import { ActionLogStore } from '../core/security/confirmation.ts';
@@ -118,6 +119,58 @@ export function createAssistantServerRouter(options: ServerKitOptions): Router {
 
   if (adapter) {
     toolRegistry.registerAdapter(adapter);
+
+    // Auto-ingest adapter knowledge snippets & synthesized app/entity inventory at startup
+    const knowledgeDocs = [
+      ...(adapter.knowledge || []).map((k, idx) => ({
+        source: k.id || `knowledge_${idx + 1}.md`,
+        content: `# ${k.title}\n\n${k.content}`,
+        visibility: 'all' as const,
+      })),
+      {
+        source: 'app_capabilities_inventory.md',
+        content: [
+          `# ${adapter.app.name} — App Features & Database Inventory`,
+          adapter.app.shortDescription,
+          '',
+          '## Database Entities',
+          ...(adapter.entities || []).map(
+            (e) => `- **${e.label}** (\`${e.name}\`): searchable by ${e.searchableFields.join(', ')}; fields: ${e.displayFields.map((f) => f.label).join(', ')}`
+          ),
+          '',
+          '## Application Pages & Features',
+          ...(adapter.pages || []).map(
+            (p) => `- **${p.pageName}** (\`${p.route}\`): ${p.description || 'App section'}`
+          ),
+          '',
+          '## Action Tools',
+          ...(adapter.tools || []).map((t) => `- **${t.name}** (${t.risk}): ${t.description}`),
+        ].join('\n'),
+        visibility: 'all' as const,
+      },
+    ];
+
+    void (async () => {
+      try {
+        const chunks = knowledgeDocs.flatMap((doc) =>
+          chunkMarkdown({
+            appId: registered.appId,
+            source: doc.source,
+            markdown: doc.content,
+            visibility: doc.visibility,
+          })
+        );
+        if (chunks.length > 0) {
+          const embeddings = await embedder.embed(chunks.map((c) => c.content));
+          await vectorStore.upsertChunks(
+            registered.appId,
+            chunks.map((c, idx) => ({ ...c, embedding: embeddings[idx] || [] }))
+          );
+        }
+      } catch (err) {
+        logger.warn({ err }, 'Startup knowledge ingestion skipped');
+      }
+    })();
   }
 
   const serverDeps: ServerDeps = {
