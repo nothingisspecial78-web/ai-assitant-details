@@ -1,8 +1,8 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { DocumentChunk, RetrievedChunk } from '../../schemas.ts';
+import type { ChunkVisibility, DocumentChunk, RetrievedChunk } from '../../schemas.ts';
 import type { KitRuntimeConfigLike } from '../../tools/types.ts';
 import type { KitLoggerLike } from '../../payments/paymentProvider.ts';
-import { tokenizeForEmbedding } from './embedder.ts';
+import { computeBm25Scores, fuseHybridRrfScores } from './bm25.ts';
 
 export interface EmbeddedChunk extends DocumentChunk {
   embedding: number[];
@@ -18,7 +18,8 @@ export interface VectorStore {
     queryText: string;
     topK: number;
     minScore: number;
-    allowedVisibilities?: Array<'all' | 'manager' | 'admin'>;
+    allowedVisibilities?: ChunkVisibility[];
+    routePath?: string;
   }): Promise<RetrievedChunk[]>;
   count(appId: string): Promise<number>;
 }
@@ -44,15 +45,52 @@ export function cosineSimilarity(a: number[], b: number[]): number {
   return denom === 0 ? 0 : dot / denom;
 }
 
-function lexicalOverlapScore(queryText: string, chunkText: string, heading: string): number {
-  const qTokens = new Set(tokenizeForEmbedding(queryText));
-  if (qTokens.size === 0) return 0;
-  const docTokens = new Set(tokenizeForEmbedding(`${heading} ${chunkText}`));
-  let hits = 0;
-  for (const tok of qTokens) {
-    if (docTokens.has(tok)) hits += 1;
-  }
-  return hits / qTokens.size;
+function computeRouteAffinityBoost(source: string, heading: string, routePath?: string): number {
+  if (!routePath || routePath === '/') return 0;
+  const cleanRoute = routePath.toLowerCase().replace(/^\/+/, '');
+  if (!cleanRoute) return 0;
+  const hay = `${source} ${heading}`.toLowerCase();
+  return hay.includes(cleanRoute) ? 0.08 : 0;
+}
+
+function scoreChunksHybrid<
+  T extends { id: string; source: string; heading: string; content: string; embedding?: number[] }
+>(
+  chunks: T[],
+  queryEmbedding: number[],
+  queryText: string,
+  routePath?: string,
+  denseOverride?: Map<string, number>
+): Array<{ chunk: T; score: number }> {
+  if (chunks.length === 0) return [];
+  const bm25Scores = computeBm25Scores(
+    queryText,
+    chunks.map((c) => ({ id: c.id, title: c.heading, source: c.source, content: c.content }))
+  );
+
+  const candidates = chunks.map((chunk) => {
+    const precomputed = denseOverride?.get(chunk.id);
+    const dense =
+      typeof precomputed === 'number'
+        ? Math.max(0, precomputed)
+        : Array.isArray(chunk.embedding) && chunk.embedding.length > 0
+          ? Math.max(0, cosineSimilarity(queryEmbedding, chunk.embedding))
+          : 0;
+    return {
+      id: chunk.id,
+      denseScore: dense,
+      bm25Score: bm25Scores.get(chunk.id) || 0,
+      routeBoost: computeRouteAffinityBoost(chunk.source, chunk.heading, routePath),
+    };
+  });
+
+  const fused = fuseHybridRrfScores(candidates);
+  const result = chunks.map((chunk) => ({
+    chunk,
+    score: Number((fused.get(chunk.id) || 0).toFixed(4)),
+  }));
+  result.sort((a, b) => b.score - a.score);
+  return result;
 }
 
 export class InMemoryVectorStore implements VectorStore {
@@ -81,21 +119,26 @@ export class InMemoryVectorStore implements VectorStore {
     queryText: string;
     topK: number;
     minScore: number;
-    allowedVisibilities?: Array<'all' | 'manager' | 'admin'>;
+    allowedVisibilities?: ChunkVisibility[];
+    routePath?: string;
   }): Promise<RetrievedChunk[]> {
     let appChunks = this.namespaces.get(params.appId) || [];
     if (appChunks.length === 0) return [];
 
     if (params.allowedVisibilities && params.allowedVisibilities.length > 0) {
-      const allowed = new Set(params.allowedVisibilities);
+      const allowed = new Set<ChunkVisibility>(params.allowedVisibilities);
       appChunks = appChunks.filter((c) => allowed.has(c.visibility || 'all'));
     }
 
-    const scored: RetrievedChunk[] = appChunks.map((chunk) => {
-      const cos = Math.max(0, cosineSimilarity(params.queryEmbedding, chunk.embedding));
-      const lex = lexicalOverlapScore(params.queryText, chunk.content, chunk.heading);
-      const combined = Math.min(1, cos * 0.65 + lex * 0.45);
-      return {
+    const hybridRanked = scoreChunksHybrid(
+      appChunks,
+      params.queryEmbedding,
+      params.queryText,
+      params.routePath
+    );
+
+    return hybridRanked
+      .map(({ chunk, score }) => ({
         id: chunk.id,
         appId: chunk.appId,
         source: chunk.source,
@@ -105,12 +148,10 @@ export class InMemoryVectorStore implements VectorStore {
         tokenCount: chunk.tokenCount,
         visibility: chunk.visibility || 'all',
         metadata: chunk.metadata,
-        score: Number(combined.toFixed(4)),
-      };
-    });
-
-    scored.sort((a, b) => b.score - a.score);
-    return scored.slice(0, params.topK).filter((item) => item.score >= params.minScore);
+        score,
+      }))
+      .filter((item) => item.score >= params.minScore)
+      .slice(0, params.topK);
   }
 
   async count(appId: string): Promise<number> {
@@ -151,6 +192,7 @@ export class SupabaseVectorStore implements VectorStore {
       chunk_index: c.chunkIndex,
       content: c.content,
       token_count: c.tokenCount,
+      visibility: c.visibility || 'all',
       metadata: c.metadata || {},
       embedding: c.embedding,
     }));
@@ -189,13 +231,20 @@ export class SupabaseVectorStore implements VectorStore {
     queryText: string;
     topK: number;
     minScore: number;
-    allowedVisibilities?: Array<'all' | 'manager' | 'admin'>;
+    allowedVisibilities?: ChunkVisibility[];
+    routePath?: string;
   }): Promise<RetrievedChunk[]> {
     if (this.schemaMissing) {
       return this.fallback.query(params);
     }
 
-    const visibilities = params.allowedVisibilities || ['all', 'manager', 'admin'];
+    const visibilities: ChunkVisibility[] = params.allowedVisibilities || [
+      'all',
+      'public',
+      'user',
+      'manager',
+      'admin',
+    ];
     let data: unknown[] | null = null;
     let error: { code?: string | null; message?: string } | null = null;
 
@@ -203,28 +252,40 @@ export class SupabaseVectorStore implements VectorStore {
       query_embedding: params.queryEmbedding,
       filter_app_id: params.appId,
       allowed_visibilities: visibilities,
-      match_count: params.topK,
-      min_similarity: params.minScore,
+      match_count: Math.max(params.topK * 3, 12),
+      min_similarity: Math.min(0.05, params.minScore),
     });
 
-    if (!scopedRes.error && Array.isArray(scopedRes.data)) {
+    if (!scopedRes.error && Array.isArray(scopedRes.data) && scopedRes.data.length > 0) {
       data = scopedRes.data;
     } else {
-      const fallbackRes = await this.client.rpc('match_assistant_chunks', {
-        query_embedding: params.queryEmbedding,
-        filter_app_id: params.appId,
-        match_count: params.topK,
-        min_similarity: params.minScore,
-      });
-      data = fallbackRes.data;
-      error = fallbackRes.error;
+      // Fallback: PostgREST direct SELECT + Hybrid Dense+BM25 scoring (works even before RPC is deployed)
+      const tableRes = await this.client
+        .from('assistant_chunks')
+        .select('id,app_id,source,heading,chunk_index,content,token_count,visibility,metadata,embedding')
+        .eq('app_id', params.appId)
+        .in('visibility', visibilities)
+        .limit(300);
+
+      if (!tableRes.error && Array.isArray(tableRes.data) && tableRes.data.length > 0) {
+        data = tableRes.data;
+      } else {
+        const fallbackRes = await this.client.rpc('match_assistant_chunks', {
+          query_embedding: params.queryEmbedding,
+          filter_app_id: params.appId,
+          match_count: Math.max(params.topK * 3, 12),
+          min_similarity: Math.min(0.05, params.minScore),
+        });
+        data = fallbackRes.data;
+        error = fallbackRes.error || tableRes.error;
+      }
     }
 
     if (error || !Array.isArray(data)) {
       if (error && this.isMissingSchemaError(error)) {
         this.schemaMissing = true;
       } else {
-        this.log.warn({ error, appId: params.appId }, 'Supabase RPC query failed; using in-memory fallback');
+        this.log.warn({ error, appId: params.appId }, 'Supabase vector query failed; using in-memory fallback');
       }
       return this.fallback.query(params);
     }
@@ -242,25 +303,61 @@ export class SupabaseVectorStore implements VectorStore {
       }
     }
 
-    const mapped = (data as Array<Record<string, unknown>>).map((row) => ({
-      id: String(row.id),
-      appId: String(row.app_id),
-      source: String(row.source),
-      heading: String(row.heading),
-      chunkIndex: Number(row.chunk_index || 0),
-      content: String(row.content),
-      tokenCount: Number(row.token_count || 0),
-      visibility: String(row.visibility || 'all') as 'all' | 'manager' | 'admin',
-      metadata: (row.metadata as Record<string, unknown>) || {},
-      score: Number(Number(row.similarity || 0).toFixed(4)),
-    }));
+    const allowed = new Set<ChunkVisibility>(visibilities);
+    const denseOverride = new Map<string, number>();
+    const rawChunks = (data as Array<Record<string, unknown>>)
+      .map((row) => {
+        const id = String(row.id);
+        if (typeof row.similarity === 'number') {
+          denseOverride.set(id, row.similarity);
+        }
+        const rawEmb = row.embedding;
+        const parsedEmb = Array.isArray(rawEmb)
+          ? rawEmb.map(Number)
+          : typeof rawEmb === 'string' && rawEmb.startsWith('[')
+            ? rawEmb
+                .slice(1, -1)
+                .split(',')
+                .map((n) => Number(n.trim()))
+            : undefined;
+        return {
+          id,
+          appId: String(row.app_id),
+          source: String(row.source),
+          heading: String(row.heading),
+          chunkIndex: Number(row.chunk_index || 0),
+          content: String(row.content),
+          tokenCount: Number(row.token_count || 0),
+          visibility: String(row.visibility || 'all') as ChunkVisibility,
+          metadata: (row.metadata as Record<string, unknown>) || {},
+          embedding: parsedEmb,
+        };
+      })
+      .filter((c) => allowed.has(c.visibility || 'all'));
 
-    if (params.allowedVisibilities && params.allowedVisibilities.length > 0) {
-      const allowed = new Set(params.allowedVisibilities);
-      return mapped.filter((c) => allowed.has(c.visibility || 'all'));
-    }
+    const ranked = scoreChunksHybrid(
+      rawChunks,
+      params.queryEmbedding,
+      params.queryText,
+      params.routePath,
+      denseOverride
+    );
 
-    return mapped;
+    return ranked
+      .map(({ chunk, score }) => ({
+        id: chunk.id,
+        appId: chunk.appId,
+        source: chunk.source,
+        heading: chunk.heading,
+        chunkIndex: chunk.chunkIndex,
+        content: chunk.content,
+        tokenCount: chunk.tokenCount,
+        visibility: chunk.visibility,
+        metadata: chunk.metadata,
+        score,
+      }))
+      .filter((c) => c.score >= params.minScore)
+      .slice(0, params.topK);
   }
 
   async count(appId: string): Promise<number> {

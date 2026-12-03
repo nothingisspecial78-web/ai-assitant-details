@@ -10,6 +10,13 @@ import {
   scopeToSessionContext,
   searchAllAdapterEntities,
 } from '../entityRegistry/adapterQueryEngine.ts';
+import {
+  executeScopedTableQuery,
+  getSuperAdminPlatformAnalytics,
+  searchIntrospectedTables,
+} from '../db/scopedDbExecutor.ts';
+import { introspectSupabaseSchema } from '../db/supabaseIntrospector.ts';
+import { resolveCanonicalRole } from '../../core/security/scope.ts';
 import { guideService } from '../guides/guideService.ts';
 import type { ToolDefinition, ToolExecutionContext, ToolExecutionResult } from './types.ts';
 
@@ -17,10 +24,10 @@ function buildQueryEntitiesTool(): ToolDefinition {
   return {
     name: 'query_entities',
     description:
-      'Query and list records from any configured entity in the application (strictly scoped to the logged-in user role). Automatically saves results for follow-up export.',
+      'Query and list records from any configured entity or Supabase table in the application (strictly scoped to the logged-in user role/sector). Automatically saves results for follow-up export.',
     risk: 'read',
     inputSchema: z.object({
-      entity: z.string().optional().describe('Entity name or collection (e.g. users, invoices, records)'),
+      entity: z.string().optional().describe('Entity or database table name (e.g. users, profiles, payments, records)'),
       searchText: z.string().optional().describe('Optional filter or search keyword'),
       filters: z.record(z.string(), z.unknown()).optional(),
       limit: z.number().int().min(1).max(200).optional(),
@@ -28,7 +35,7 @@ function buildQueryEntitiesTool(): ToolDefinition {
     jsonParameters: {
       type: 'object',
       properties: {
-        entity: { type: 'string', description: 'Entity name to query' },
+        entity: { type: 'string', description: 'Entity or database table name to query' },
         searchText: { type: 'string', description: 'Optional search filter' },
         filters: { type: 'object', description: 'Optional key-value filters' },
         limit: { type: 'number', description: 'Max rows to return (default 50)' },
@@ -38,29 +45,96 @@ function buildQueryEntitiesTool(): ToolDefinition {
       `Query ${args.entity || 'records'}${args.searchText ? ` matching "${args.searchText}"` : ''}`,
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const adapter = getRegisteredKitAdapter(ctx.appId);
-      if (!adapter) {
-        return { ok: false, summary: 'No application adapter registered.', data: [] };
-      }
       const scope: AccessScope = ctx.scope || { role: 'PUBLIC', userId: ctx.userId };
-      const res = await queryAdapterEntity({
-        adapter,
-        entityName: typeof args.entity === 'string' ? args.entity : undefined,
-        scope,
-        filters: (args.filters as Record<string, unknown>) || undefined,
-        searchText: typeof args.searchText === 'string' ? args.searchText : undefined,
-        limit: typeof args.limit === 'number' ? args.limit : 50,
-        conversationId: ctx.conversationId,
-        appState: ctx.appState,
+      const requestedEntity = typeof args.entity === 'string' ? args.entity : undefined;
+
+      // 1. Check registered adapter entity handler when present
+      if (adapter && adapter.entities.length > 0) {
+        const res = await queryAdapterEntity({
+          adapter,
+          entityName: requestedEntity,
+          scope,
+          filters: (args.filters as Record<string, unknown>) || undefined,
+          searchText: typeof args.searchText === 'string' ? args.searchText : undefined,
+          limit: typeof args.limit === 'number' ? args.limit : 50,
+          conversationId: ctx.conversationId,
+          appState: ctx.appState,
+        });
+
+        const exactAdapterMatch =
+          !requestedEntity ||
+          adapter.entities.some(
+            (e) =>
+              e.name.toLowerCase() === requestedEntity.toLowerCase() ||
+              e.collection.toLowerCase() === requestedEntity.toLowerCase() ||
+              (e.pluralLabel || '').toLowerCase() === requestedEntity.toLowerCase()
+          );
+
+        if (res.rows.length > 0 || exactAdapterMatch) {
+          return {
+            ok: true,
+            summary: `Found ${res.rows.length} ${res.entity.pluralLabel || res.entity.label} record(s).`,
+            data: {
+              entity: res.entity.name,
+              columns: res.columns,
+              count: res.rows.length,
+              rows: res.rows.slice(0, 50),
+            },
+          };
+        }
+      }
+
+      // 2. Fallback / auto-introspect live Supabase tables with verified tenant/role scoping
+      const schema = await introspectSupabaseSchema({
+        supabaseUrl: ctx.cfg.supabaseUrl,
+        supabaseServiceRoleKey: ctx.cfg.supabaseServiceRoleKey,
+        supabaseConfig: adapter?.supabase,
       });
 
+      const targetTable = requestedEntity
+        ? schema.tableMap.get(requestedEntity.toLowerCase()) ||
+          schema.tables.find((t) => t.name.toLowerCase().includes(requestedEntity.toLowerCase()))
+        : schema.tables[0];
+
+      if (!targetTable) {
+        return {
+          ok: false,
+          summary: adapter
+            ? `No matching entity or database table found for "${requestedEntity || 'records'}".`
+            : 'No application adapter or introspected database tables are configured.',
+          data: [],
+        };
+      }
+
+      const dbRes = await executeScopedTableQuery({
+        table: targetTable,
+        scope,
+        supabaseUrl: ctx.cfg.supabaseUrl,
+        supabaseServiceRoleKey: ctx.cfg.supabaseServiceRoleKey,
+        supabaseConfig: adapter?.supabase,
+        searchText: typeof args.searchText === 'string' ? args.searchText : undefined,
+        filters: (args.filters as Record<string, unknown>) || undefined,
+        limit: typeof args.limit === 'number' ? args.limit : 50,
+      });
+
+      if (dbRes.denied) {
+        return {
+          ok: false,
+          summary: dbRes.reason || `Access denied for "${dbRes.table}".`,
+          data: [],
+        };
+      }
+
       return {
-        ok: true,
-        summary: `Found ${res.rows.length} ${res.entity.pluralLabel || res.entity.label} record(s).`,
+        ok: dbRes.ok,
+        summary: dbRes.ok
+          ? `Found ${dbRes.rows.length} record(s) in ${dbRes.table}.`
+          : dbRes.reason || `Query on ${dbRes.table} failed.`,
         data: {
-          entity: res.entity.name,
-          columns: res.columns,
-          count: res.rows.length,
-          rows: res.rows.slice(0, 50),
+          entity: dbRes.table,
+          columns: dbRes.columns,
+          count: dbRes.rows.length,
+          rows: dbRes.rows.slice(0, 50),
         },
       };
     },
@@ -71,10 +145,10 @@ function buildLookupEntityTool(): ToolDefinition {
   return {
     name: 'lookup_entity',
     description:
-      'Identify a person, item, or record ("Who is X?" / "Find X") across all searchable entities permitted for the current user.',
+      'Identify a person, account, ID, or record ("Who is 1027?" / "Find X") across all adapter entities and permitted Supabase database tables.',
     risk: 'read',
     inputSchema: z.object({
-      query: z.string().min(1).describe('Name, email, or identifier to look up'),
+      query: z.string().min(1).describe('Name, email, or identifier (e.g. 1027) to look up'),
     }),
     jsonParameters: {
       type: 'object',
@@ -86,24 +160,99 @@ function buildLookupEntityTool(): ToolDefinition {
     summarize: (args) => `Look up "${args.query}"`,
     async execute(args, ctx): Promise<ToolExecutionResult> {
       const adapter = getRegisteredKitAdapter(ctx.appId);
-      if (!adapter) {
-        return { ok: false, summary: 'No application adapter registered.', data: [] };
-      }
       const scope: AccessScope = ctx.scope || { role: 'PUBLIC', userId: ctx.userId };
       const q = String(args.query || '').trim();
-      const matches = await searchAllAdapterEntities({
-        adapter,
-        queryText: q,
-        scope,
-        appState: ctx.appState,
+
+      const adapterMatches = adapter
+        ? await searchAllAdapterEntities({
+            adapter,
+            queryText: q,
+            scope,
+            appState: ctx.appState,
+          })
+        : [];
+
+      const schema = await introspectSupabaseSchema({
+        supabaseUrl: ctx.cfg.supabaseUrl,
+        supabaseServiceRoleKey: ctx.cfg.supabaseServiceRoleKey,
+        supabaseConfig: adapter?.supabase,
       });
+
+      const dbMatches =
+        schema.tables.length > 0
+          ? await searchIntrospectedTables({
+              schema,
+              queryText: q,
+              scope,
+              supabaseUrl: ctx.cfg.supabaseUrl,
+              supabaseServiceRoleKey: ctx.cfg.supabaseServiceRoleKey,
+              supabaseConfig: adapter?.supabase,
+            })
+          : [];
+
+      const combined = [
+        ...adapterMatches,
+        ...dbMatches.flatMap((m) =>
+          m.rows.map((record) => ({
+            entity: m.table,
+            label: m.table,
+            record,
+          }))
+        ),
+      ];
+
       return {
         ok: true,
         summary:
-          matches.length > 0
-            ? `Found ${matches.length} matching record(s) for "${q}".`
+          combined.length > 0
+            ? `Found ${combined.length} matching record(s) for "${q}".`
             : `No permitted records matched "${q}".`,
-        data: { query: q, matches },
+        data: { query: q, matches: combined },
+      };
+    },
+  };
+}
+
+function buildPlatformOverviewTool(): ToolDefinition {
+  return {
+    name: 'query_platform_overview',
+    description:
+      'Super Admin only: aggregate platform-wide totals for all organizations/sectors, admins, users, and Free vs. Premium subscription counts from Supabase.',
+    risk: 'read',
+    inputSchema: z.object({}),
+    jsonParameters: {
+      type: 'object',
+      properties: {},
+    },
+    summarize: () => 'Query Super Admin platform overview (users, admins, Free vs. Premium)',
+    async execute(_args, ctx): Promise<ToolExecutionResult> {
+      const scope: AccessScope = ctx.scope || { role: 'PUBLIC', userId: ctx.userId };
+      const canonical = scope.canonicalRole || resolveCanonicalRole(scope.role);
+      if (canonical !== 'SUPER_ADMIN') {
+        return {
+          ok: false,
+          summary: 'Access denied: platform-wide subscription and multi-admin analytics are restricted to Super Admin.',
+          data: null,
+        };
+      }
+      const adapter = getRegisteredKitAdapter(ctx.appId);
+      const schema = await introspectSupabaseSchema({
+        supabaseUrl: ctx.cfg.supabaseUrl,
+        supabaseServiceRoleKey: ctx.cfg.supabaseServiceRoleKey,
+        supabaseConfig: adapter?.supabase,
+      });
+      const analytics = await getSuperAdminPlatformAnalytics({
+        scope,
+        schema,
+        creditStore: ctx.creditStore,
+        supabaseUrl: ctx.cfg.supabaseUrl,
+        supabaseServiceRoleKey: ctx.cfg.supabaseServiceRoleKey,
+        supabaseConfig: adapter?.supabase,
+      });
+      return {
+        ok: analytics.ok,
+        summary: `Platform totals: ${analytics.totals.totalUsers} user(s), ${analytics.totals.totalAdmins} admin(s), ${analytics.totals.premiumCount} Premium, ${analytics.totals.freeCount} Free.`,
+        data: analytics,
       };
     },
   };
@@ -280,6 +429,7 @@ export class ToolRegistry {
     for (const t of [
       buildQueryEntitiesTool(),
       buildLookupEntityTool(),
+      buildPlatformOverviewTool(),
       buildExportDataTool(),
       buildStartGuideTool(),
     ]) {

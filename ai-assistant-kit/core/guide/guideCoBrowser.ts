@@ -22,6 +22,11 @@ export const OPENROUTER_GUIDE_MODELS = [
   'groq/llama-3.3-70b-versatile',
 ] as const;
 
+export const OPENROUTER_FREE_GUIDE_MODELS = [
+  'openrouter/free',
+  'meta-llama/llama-3.3-70b-instruct:free',
+] as const;
+
 /**
  * Compact system prompt kept strictly below 250 tokens for co-browsing /api/guide-step.
  */
@@ -510,6 +515,13 @@ function tokenizeOptionIdentity(label: string, id: string): string[] {
   return Array.from(new Set(raw));
 }
 
+export interface GuideRouteMetaHint {
+  route: string;
+  roles?: string[];
+  category?: string;
+  description?: string;
+}
+
 export interface DetectAmbiguityParams {
   goal: string;
   pageMap: PageMapElement[];
@@ -518,6 +530,78 @@ export interface DetectAmbiguityParams {
   appContext?: string;
   confirmedPath?: boolean;
   stepNumber?: number;
+  userRole?: string;
+  routeMetadata?: GuideRouteMetaHint[];
+}
+
+function isRouteRoleAllowedForGuide(
+  routePath: string,
+  userRole: string | undefined,
+  explicitRoles: string[] | undefined
+): boolean {
+  const normRole = String(userRole || '').trim().toUpperCase();
+  if (!normRole) return true;
+  if (normRole === 'SUPER_ADMIN') return true;
+
+  if (explicitRoles && explicitRoles.length > 0) {
+    const allowed = explicitRoles.map((r) => r.trim().toUpperCase());
+    if (allowed.includes('*') || allowed.includes('ALL') || allowed.includes(normRole)) {
+      return true;
+    }
+    if (normRole === 'ADMIN' && allowed.some((r) => r === 'ADMIN' || r === 'MANAGER')) {
+      return true;
+    }
+    if ((normRole === 'END_USER' || normRole === 'USER' || normRole === 'MEMBER') &&
+      allowed.some((r) => r === 'USER' || r === 'MEMBER' || r === 'END_USER' || r === 'STUDENT')) {
+      return true;
+    }
+    return false;
+  }
+
+  const lowerRoute = routePath.toLowerCase();
+  if (/^\/super-admin(?:\/|$)/.test(lowerRoute)) return false;
+  if (/^\/admin(?:\/|$)/.test(lowerRoute) && !/ADMIN|MANAGER/.test(normRole)) return false;
+  return true;
+}
+
+function isBugOrSystemIssueRoute(route: AvailableRouteHint): boolean {
+  return /\b(bug|bugs|issue|issues|ticket|tickets|feedback|error-log|changelog|debug)\b/i.test(
+    `${route.route} ${route.label}`
+  ) || /\/admin\/bugs(?:\/|$)/i.test(route.route);
+}
+
+function isGuideRouteRelevantToGoal(
+  route: AvailableRouteHint,
+  goal: string,
+  expandedTokens: Set<string>,
+  intents: Set<string>,
+  userRole?: string,
+  meta?: GuideRouteMetaHint
+): boolean {
+  if (!isRouteRoleAllowedForGuide(route.route, userRole, meta?.roles)) {
+    return false;
+  }
+
+  const lowerGoal = goal.toLowerCase();
+  const explicitBugGoal = /\b(bug|bugs|issue|issues|ticket|tickets|feedback|crash|defect|error\s+report)\b/i.test(
+    lowerGoal
+  );
+  if (!explicitBugGoal && isBugOrSystemIssueRoute(route)) {
+    return false;
+  }
+
+  const routeHay = `${route.route} ${route.label} ${meta?.description || ''} ${meta?.category || ''}`.toLowerCase();
+  const routeTokens = normalizePhraseTokens(routeHay);
+  let score = 0;
+  for (const tok of expandedTokens) {
+    if (routeTokens.includes(tok) || routeHay.includes(tok)) {
+      score += 1;
+    }
+  }
+  if (intents.has('export') && /\b(report|reports|statement|statements|export|ledger|analytics|transactions)\b/i.test(routeHay)) {
+    score += 2;
+  }
+  return score > 0;
 }
 
 export function detectAmbiguousGuidePaths(params: DetectAmbiguityParams): GuideStepResponse | null {
@@ -528,6 +612,8 @@ export function detectAmbiguousGuidePaths(params: DetectAmbiguityParams): GuideS
     availableRoutes = [],
     confirmedPath = false,
     stepNumber = 1,
+    userRole,
+    routeMetadata = [],
   } = params;
 
   if (confirmedPath || stepNumber > 1) return null;
@@ -701,17 +787,15 @@ export function detectAmbiguousGuidePaths(params: DetectAmbiguityParams): GuideS
     }
   }
 
+  const routeMetaByPath = new Map(
+    routeMetadata.map((m) => [m.route.toLowerCase().replace(/\/+$/, '') || '/', m])
+  );
+
   const matchingRoutes = isGenericOverviewGoal
     ? []
     : availableRoutes.filter((r) => {
-        const routeHay = `${r.route} ${r.label}`.toLowerCase();
-        const routeTokens = normalizePhraseTokens(`${r.route} ${r.label}`);
-        for (const tok of expandedTokens) {
-          if (routeTokens.includes(tok) || routeHay.includes(tok)) {
-            return true;
-          }
-        }
-        return false;
+        const meta = routeMetaByPath.get(r.route.toLowerCase().replace(/\/+$/, '') || '/');
+        return isGuideRouteRelevantToGoal(r, cleanGoal, expandedTokens, intents, userRole, meta);
       });
 
   const rawOptions: GuideClarificationOption[] = [];

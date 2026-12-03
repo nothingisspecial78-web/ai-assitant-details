@@ -537,7 +537,11 @@ export function useChatStream({
           }
         }
       } catch (err) {
-        if ((err as Error).name !== 'AbortError') {
+        const rawErrMsg = err instanceof Error ? err.message : String(err || '');
+        const isAbortErr =
+          (err instanceof Error && err.name === 'AbortError') ||
+          /aborted without reason|AbortError|VIEW_CHANGED|USER_CANCELLED/i.test(rawErrMsg);
+        if (!isAbortErr) {
           const msg = err instanceof Error ? err.message : 'Streaming failed';
           setError(msg);
           setMessages((prev) =>
@@ -545,6 +549,12 @@ export function useChatStream({
               m.id === assistantMsgId
                 ? { ...m, isStreaming: false, statusLabel: undefined, content: m.content || `Error: ${msg}` }
                 : m
+            )
+          );
+        } else {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId ? { ...m, isStreaming: false, statusLabel: undefined } : m
             )
           );
         }
@@ -658,7 +668,7 @@ export function useChatStream({
         | Record<string, string>
         | {
             columnOverrides?: Record<string, string>;
-            targetArea?: 'auto' | 'students' | 'sectors' | 'managers' | 'bulk-entries';
+            targetArea?: string;
             sheetName?: string;
           }
     ): Promise<ImportPreviewResult> => {

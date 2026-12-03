@@ -18,18 +18,25 @@ Equipped with an interactive Three.js 3D avatar guide (`Guide Mode`), strict ser
 
 Before writing `ai-assistant-kit/adapter/app.config.ts`, the integrating agent MUST perform a full discovery scan of the host web app:
 
-1. **Discover the Complete Database Schema (100% of tables/collections/models):**
-   - Scan SQL schemas, Prisma/Drizzle/Mongoose/TypeORM models, Supabase tables, Firebase collections, or REST API endpoints.
-   - Map EVERY business table/entity into `entities[]` in `app.config.ts` with live `query(ctx, filters)`, `search(ctx, text)`, and `get(ctx, id)` functions wired directly to your real database/ORM/API — **never leave `return []` stubs**.
-   - Enforce strict **server-side default-deny** `scopePredicates` & `visibilityRules` per role on every entity so lower roles can never read another tenant's or user's rows.
-2. **Discover Every Feature, Page, and Mutation Action (100% feature coverage):**
-   - Scan all frontend routes/views, forms, buttons, modals, imports, exports, and backend API handlers.
-   - Register **every route** in `pages[]` (with `description`, `guideAnchorIds`, and 3 role-aware `chips`).
-   - Register **every backend create/update/approve/delete/toggle operation** as callable tools in `tools[]` calling your real service layer (with `needsConfirmation: true` for write actions).
-   - Register **every key workflow** in `guideFlows[]` and place matching `data-guide-id="..."` attributes on the real DOM controls.
-   - Populate `knowledge[]` with concise documentation explaining every feature, role rule, and workflow in the web app.
-3. **Automatic Assistant Awareness:**
-   - At startup, `mountAssistantRouter` / `createAssistantServerRouter` automatically ingests `adapter.knowledge` plus a generated **App Capabilities & Entity Inventory** into the vector store, and injects every role-permitted database entity, page, guide flow, import template, and custom tool directly into the LLM agent loop (`server/llm/agentLoop.ts`).
+1. **Run the Built-In Codebase Feature Scanner (`scanner/codebaseFeatureScanner.ts`):**
+   ```bash
+   node --experimental-strip-types ./ai-assistant-kit/scanner/codebaseFeatureScanner.ts --root . --out ./ai-assistant-kit/adapter/feature-map.generated.json --md ./ASSISTANT_APP_FEATURES.md
+   ```
+   Pass the generated `features` array into `adapter.featureMap` so the assistant knows **what** every feature does, **where** it is located (route & `data-ai-id`), **who** can use it, **how** to use it, and **alternative methods**.
+2. **Discover & Wire 100% of the Database Schema (`Supabase Auto-Introspection + entities[]`):**
+   - Scan SQL schemas, Prisma/Drizzle/Mongoose models, Supabase tables, or REST endpoints.
+   - Configure `supabase` in `app.config.ts` (`autoIntrospect: true`, `profileTable`, `subscriptionTable`, `orgColumns`, `sectorColumns`, `ownerColumns`, `redactedColumns`) AND set `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` on the server so the kit automatically introspects public tables and executes read-only, role-scoped queries & `"Who is <id>"` lookups deterministically (`server/db/`).
+   - Map key domain models into `entities[]` with live `query(ctx, filters)`, `search(ctx, text)`, and `get(ctx, id)` functions — **never leave `return []` stubs**.
+   - Enforce strict **server-side default-deny** isolation:
+     - **`SUPER_ADMIN`**: Full Supabase read access across all admins, all users, all sectors/organizations, and **Free vs. Premium** subscription counts (`GET /api/assistant/super-admin/analytics`).
+     - **`ADMIN` (Multi-Sector / Multi-Job Admins sharing identical UI)**: Hydrate verified `sectorId` / `organizationId` server-side from signed JWT claims or verified Supabase Auth + `profileTable` (`server/middleware/supabaseScopeResolver.ts`) so Admin A never accesses Admin B's sector data even on identical screens.
+     - **`USER` (`END_USER`)**: Strictly locked to own personal records (`userId`).
+3. **Register Pages, Guide Flows, Tools & Copy-Pasteable Master Prompt:**
+   - Register every route in `pages[]` with `description`, `roles`, `whereLocated`, `howToUse`, `alternativeMethods`, and contextual `chips`.
+   - Register key workflows in `guideFlows[]` and add matching `data-guide-id="..."` / `data-ai-id="..."` attributes on real UI elements.
+   - Run [the Master Integration Prompt](./ai-assistant-kit/INTEGRATION_PROMPT.md) and verify both Free-Tier (`OPENROUTER_API_KEY` auto `:free` fallback / `GEMINI_API_KEY` / `GROQ_API_KEY`) and Paid keys work cleanly.
+4. **Automatic Hybrid RAG & Serverless-Safe Indexing:**
+   - Every `/chat` request awaits idempotent Hybrid Dense+BM25 RRF knowledge indexing (`server/rag/ensureIngested.ts` + `core/providers/rag/bm25.ts`) so cold serverless deployments (e.g. Vercel) never return empty RAG context.
 
 ---
 

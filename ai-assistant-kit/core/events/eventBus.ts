@@ -1,7 +1,7 @@
 export type AssistantEventMap = {
   open: { trigger?: 'button' | 'context-menu' | 'shortcut' | 'programmatic'; route?: string };
   close: { reason?: 'user' | 'escape' | 'programmatic' | 'guide_started' };
-  message_sent: { id: string; text: string; role: 'user' | 'assistant' | 'system'; conversationId?: string };
+  message_sent: { id: string; text: string; role: 'user' | 'assistant' | 'system'; conversationId?: string; timestamp?: string };
   message_received: { id: string; text: string; model?: string; provider?: string; latencyMs?: number };
   action_requested: { actionId: string; name: string; params: Record<string, unknown>; requiresConfirmation: boolean };
   action_confirmed: { actionId: string; name: string; decision: 'confirm' | 'cancel' };
@@ -10,6 +10,7 @@ export type AssistantEventMap = {
   guide_started: { guideId: string; goal: string };
   guide_completed: { guideId: string; completedSteps: number };
   credits_changed: { organizationId: string; creditsRemaining: number; delta: number };
+  plan_changed: { organizationId?: string; planId: string; isPremium: boolean };
   upgrade_clicked: { source: 'widget' | 'banner' | 'limit_reached' | 'page'; planId?: string };
   provider_fallback: { fromProvider: string; toProvider: string; reason: string };
   error: { code?: string; message: string; recoverable: boolean };
@@ -17,6 +18,7 @@ export type AssistantEventMap = {
 
 export type AssistantEventType = keyof AssistantEventMap;
 export type AssistantEventListener<K extends AssistantEventType> = (payload: AssistantEventMap[K]) => void;
+export type AssistantEventHandler<K extends AssistantEventType> = AssistantEventListener<K>;
 
 export class AssistantEventBus {
   private listeners = new Map<AssistantEventType, Set<AssistantEventListener<never>>>();

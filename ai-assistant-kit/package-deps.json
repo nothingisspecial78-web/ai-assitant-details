@@ -1,6 +1,6 @@
 {
   "name": "ai-assistant-kit",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "description": "Self-contained, embeddable multi-tenant AI assistant kit with 3D avatar guide, role scoping, provider fallback, and payment gating",
   "dependencies": {
     "@floating-ui/dom": {

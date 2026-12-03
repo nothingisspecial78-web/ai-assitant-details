@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  buildDeterministicGuideStep,
+  detectAmbiguousGuidePaths,
   isAffirmativeReply,
   isCloseReply,
   MAX_GUIDE_STEPS,
@@ -10,6 +12,34 @@ import {
   type GuideTroubleshootingContext,
   type PageMapElement,
 } from '../../index.ts';
+
+function normalizeGuideClientError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  if (!raw || /aborted without reason|GUIDE_REQUEST_TIMEOUT|AbortError/i.test(raw)) {
+    return 'Guide request timed out while waiting for the server. Switched to local screen guidance.';
+  }
+  return raw;
+}
+
+function waitForRouteAndDomReady(expectedRoute: string, maxWaitMs = 2400): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  const targetNorm = expectedRoute.trim().replace(/\/+$/, '') || '/';
+  const startedAt = Date.now();
+
+  return new Promise((resolve) => {
+    const check = () => {
+      const elapsed = Date.now() - startedAt;
+      const curNorm = window.location.pathname.trim().replace(/\/+$/, '') || '/';
+      const mapCount = getPageMap({ currentRoute: curNorm }).length;
+      if ((curNorm === targetNorm && mapCount > 0 && elapsed >= 280) || elapsed >= maxWaitMs) {
+        resolve();
+        return;
+      }
+      window.setTimeout(check, 120);
+    };
+    window.setTimeout(check, 220);
+  });
+}
 import {
   findElementByAiId,
   getAvailableRoutes,
@@ -548,12 +578,11 @@ export function useGuideCoBrowser({
           return;
         }
 
-        const t = window.setTimeout(() => {
+        void waitForRouteAndDomReady(nextRoute, 2400).then(() => {
           if (sessionToken === sessionTokenRef.current) {
             onAdvance(effectiveStep + 1, sessionToken);
           }
-        }, 520);
-        timersRef.current.push(t);
+        });
         return;
       }
 
@@ -677,8 +706,40 @@ export function useGuideCoBrowser({
           : {}),
       };
 
+      const buildLocalClientFallback = (): GuideStepResponse => {
+        if (payload.stepNumber === 1 && !payload.confirmedPath) {
+          const clarified = detectAmbiguousGuidePaths({
+            goal: payload.goal,
+            pageMap: payload.pageMap,
+            currentRoute: payload.currentRoute,
+            availableRoutes: payload.availableRoutes,
+            appContext: payload.appContext,
+            confirmedPath: payload.confirmedPath,
+            stepNumber: payload.stepNumber,
+          });
+          if (clarified) return { ...clarified, provider: 'client-dom-clarify' };
+        }
+        return {
+          ...buildDeterministicGuideStep({
+            goal: payload.goal,
+            previousStepSummary: payload.previousStepSummary,
+            pageMap: payload.pageMap,
+            stepNumber: payload.stepNumber,
+            currentRoute: payload.currentRoute,
+            confirmedPath: payload.confirmedPath,
+            preferredTargetId: payload.preferredTargetId,
+            preferredRoute: payload.preferredRoute,
+            availableRoutes: payload.availableRoutes,
+          }),
+          provider: 'client-dom-fallback',
+        };
+      };
+
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 10000);
+      const timeoutId = window.setTimeout(
+        () => controller.abort(new Error('GUIDE_REQUEST_TIMEOUT')),
+        18000
+      );
       let res: Response;
       try {
         res = await fetch(buildAssistantApiUrl(apiUrl, '/api/guide-step'), {
@@ -687,6 +748,9 @@ export function useGuideCoBrowser({
           body: JSON.stringify(sanitizedPayload),
           signal: controller.signal,
         });
+      } catch {
+        // Resilient timeout/abort/network fallback using deterministic local DOM planner
+        return buildLocalClientFallback();
       } finally {
         window.clearTimeout(timeoutId);
       }
@@ -696,11 +760,14 @@ export function useGuideCoBrowser({
       >(res, 'Guide step failed');
 
       if (!res.ok) {
+        if (res.status >= 500 || res.status === 404) {
+          return buildLocalClientFallback();
+        }
         throw new Error(parsedBody?.error || errorMessage || `Guide step failed (${res.status})`);
       }
 
       if (!parsedBody || errorMessage) {
-        throw new Error(errorMessage || 'Invalid response from guide-step API');
+        return buildLocalClientFallback();
       }
 
       return parsedBody;
@@ -792,7 +859,7 @@ export function useGuideCoBrowser({
       } catch (err) {
         if (sessionToken !== sessionTokenRef.current) return;
         setLoading(false);
-        setError(err instanceof Error ? err.message : 'Unable to fetch guide step.');
+        setError(normalizeGuideClientError(err));
       }
     },
     [applyStepDecision, requestGuideStep, stopGuide]
@@ -1116,7 +1183,7 @@ export function useGuideCoBrowser({
         if (token !== sessionTokenRef.current) {
           return { status: 'error', message: 'Guide cancelled.' };
         }
-        const msg = err instanceof Error ? err.message : 'Unable to start guide.';
+        const msg = normalizeGuideClientError(err);
         setChecking(false);
         setLoading(false);
         setError(msg);

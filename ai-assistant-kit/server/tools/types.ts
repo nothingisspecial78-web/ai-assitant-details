@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { AppProfile, CursorWaypoint, ExportFilePayload, FormRequest } from '../../core/index.ts';
+import type { OrgCreditStore } from '../../core/credits/creditStore.ts';
 import type { ActionLogStore } from '../../core/security/confirmation.ts';
 import type { AccessScope } from '../../core/security/scope.ts';
 import type { ServerConfig } from '../config.ts';
@@ -11,6 +12,7 @@ export interface ToolExecutionContext {
   authToken: string;
   cfg: ServerConfig;
   actionStore: ActionLogStore;
+  creditStore?: OrgCreditStore;
   appState?: Record<string, unknown>;
   scope?: AccessScope;
   conversationId?: string;

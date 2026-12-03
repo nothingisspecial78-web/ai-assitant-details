@@ -1652,4 +1652,78 @@ export class OrgCreditStore {
     }
     return this.getUsageLogs(orgId, bounded);
   }
+
+  /**
+   * Lists organization subscription + remaining credit summaries across all tenants
+   * for Super Admin platform overview analytics (Supabase when active, else in-memory map).
+   */
+  async listAllOrganizationSummaries(limit = 500): Promise<
+    Array<{
+      organization: OrganizationRecord;
+      creditsRemaining: number;
+      creditsMonthlyAllowance: number;
+    }>
+  > {
+    const bounded = Math.max(1, Math.min(1000, limit));
+    if (this.canAttemptSupabase()) {
+      try {
+        const [{ data: orgRows, error: orgErr }, { data: balRows }] = await Promise.all([
+          this.client!.from('organization').select('*').limit(bounded),
+          this.client!.from('ai_credit_balance').select('*').limit(bounded),
+        ]);
+        if (orgErr) {
+          if (isMissingTableOrSchemaError(orgErr)) {
+            this.markSchemaMissing(orgErr.message);
+          } else {
+            this.lastPersistenceError = orgErr.message;
+          }
+        } else if (Array.isArray(orgRows)) {
+          this.markSchemaReady();
+          const balMap = new Map<string, { rem: number; allow: number }>();
+          if (Array.isArray(balRows)) {
+            for (const b of balRows) {
+              balMap.set(String(b.org_id), {
+                rem: Number(b.credits_remaining ?? this.getAllowance()),
+                allow: Number(b.credits_monthly_allowance ?? this.getAllowance()),
+              });
+            }
+          }
+          return orgRows.map((r) => {
+            const orgId = String(r.id);
+            const bal = balMap.get(orgId);
+            return {
+              organization: {
+                id: orgId,
+                ownerAdminId: String(r.owner_admin_id || 'admin'),
+                plan: r.plan === 'premium' ? 'premium' : 'free',
+                planInterval: r.plan_interval === 'monthly' || r.plan_interval === 'annual' ? r.plan_interval : null,
+                premiumStartedAt: r.premium_started_at ? String(r.premium_started_at) : null,
+                premiumExpiresAt: r.premium_expires_at ? String(r.premium_expires_at) : null,
+                status: r.status === 'cancelled' || r.status === 'expired' ? r.status : 'active',
+              },
+              creditsRemaining: bal?.rem ?? this.getAllowance(),
+              creditsMonthlyAllowance: bal?.allow ?? this.getAllowance(),
+            };
+          });
+        }
+      } catch (err) {
+        this.lastPersistenceError = err instanceof Error ? err.message : 'Supabase org list error';
+      }
+    }
+
+    const out: Array<{
+      organization: OrganizationRecord;
+      creditsRemaining: number;
+      creditsMonthlyAllowance: number;
+    }> = [];
+    for (const org of Array.from(this.organizations.values()).slice(0, bounded)) {
+      const bal = this.balances.get(org.id);
+      out.push({
+        organization: org,
+        creditsRemaining: bal?.creditsRemaining ?? this.getAllowance(),
+        creditsMonthlyAllowance: bal?.creditsMonthlyAllowance ?? this.getAllowance(),
+      });
+    }
+    return out;
+  }
 }

@@ -127,7 +127,10 @@ function buildGroundedLocalAnswer(
     Array.isArray(lastUser?.content) && lastUser.content.some((p) => p.type === 'image_url');
 
   if (chunks.length === 0) {
-    return "I don't have enough documentation context to answer that question.";
+    return (
+      'I checked your permitted workspace context and could not match an exact record for that query yet. ' +
+      'Try asking about a specific record ID/name, asking "Where can I find..." for an app feature, or switching to Guide Mode for a walkthrough.'
+    );
   }
 
   const top = chunks[0];

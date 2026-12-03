@@ -1,5 +1,5 @@
 import { DEFAULT_CHUNK_OVERLAP_TOKENS, DEFAULT_CHUNK_TOKENS } from '../../constants.ts';
-import type { DocumentChunk } from '../../schemas.ts';
+import type { ChunkVisibility, DocumentChunk } from '../../schemas.ts';
 
 export function estimateTokens(text: string): number {
   const words = text.trim().split(/\s+/).filter(Boolean);
@@ -46,14 +46,16 @@ function splitByHeadings(markdown: string): MarkdownSection[] {
   return sections;
 }
 
-function inferVisibility(source: string, heading: string, text: string): 'all' | 'manager' | 'admin' {
+function inferVisibility(source: string, heading: string, text: string): ChunkVisibility {
   const lower = `${source} ${heading} ${text.slice(0, 300)}`.toLowerCase();
+  if (lower.includes('super admin only') || lower.includes('visibility: super_admin')) {
+    return 'super_admin';
+  }
   if (
     lower.includes('visibility: admin') ||
     lower.includes('admin sop') ||
     lower.includes('staff guidelines') ||
-    lower.includes('confidential admin') ||
-    lower.includes('super admin only')
+    lower.includes('confidential admin')
   ) {
     return 'admin';
   }
@@ -73,7 +75,7 @@ export function chunkMarkdown(params: {
   markdown: string;
   maxTokens?: number;
   overlapTokens?: number;
-  visibility?: 'all' | 'manager' | 'admin';
+  visibility?: ChunkVisibility;
 }): DocumentChunk[] {
   const maxTokens = params.maxTokens ?? DEFAULT_CHUNK_TOKENS;
   const overlapTokens = params.overlapTokens ?? DEFAULT_CHUNK_OVERLAP_TOKENS;

@@ -35,7 +35,7 @@ Ask the user questions ONLY if you are truly blocked. Otherwise state your assum
 - Match this app's stack. Do not migrate frameworks.
 
 ## 3. PHASES (each ends with a QA pass - F19)
-**Phase 1 - Understand the new app.** Scan routes, auth/session, roles, database schema, existing exports/imports, UI framework, theme, hosting. Print a short summary: roles and scope rules, entities, pages.
+**Phase 1 - Understand the new app.** Run `node --experimental-strip-types ./ai-assistant-kit/scanner/codebaseFeatureScanner.ts --root . --out ./ai-assistant-kit/adapter/feature-map.generated.json`, then scan routes, auth/session (including Supabase JWT/profile sector claims), roles (`SUPER_ADMIN`, isolated Sector `ADMIN`s sharing identical UI routes, `USER`), database schema, existing exports/imports, UI framework, theme, and hosting. Print a short summary: roles and scope rules, entities, pages, and feature locations (`what / where / who / how / alternatives`).
 **Phase 2 - Install the kit.** Install the dependencies from the kit's `package-deps.json`. Add build/config changes the README requires. Do not move the kit's folder structure.
 **Phase 3 - Fill the adapter.** Copy `adapter/app.config.TEMPLATE.*` and fill EVERY section: app and theme tokens, auth/session reader, roles and scope predicates, entities with `query/get/search`, pages with chips and guide anchors, guide flows, custom tools, import templates, export definitions, credits, plans, providers, scope-guard topic.
 **Phase 4 - Server and database.** Add the kit's endpoints, middleware and DB collections/tables (history, credits, subscriptions, usage, audit) and security rules. Run migrations.
@@ -385,6 +385,7 @@ For every role, for every entity, test three cells: own scope (must work), other
 4. No secrets or localhost URLs in the client bundle; production build passes.
 5. No regression in existing pages, 3D visuals or performance (before/after timings).
 6. QA agents (5-6 minimum, up to 10-15 in parallel) ran in every phase for every role, covering all pages, navigation, sidebars, mobile responsiveness and scroll lag.
+7. Hybrid RAG ingestion, Supabase Auto-Introspection (Super Admin Free/Premium + Sector Admin isolation + User self-only), Guide Mode clarifier accuracy (no unrelated routes like `/admin/bugs`, no abort errors), contextual chips, and Free/Paid API key fallback all verified passing.
 
 ## 11. FINAL REPORT FORMAT
 1. Summary of the new app (roles, entities, pages).

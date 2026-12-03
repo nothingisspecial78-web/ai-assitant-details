@@ -2,6 +2,23 @@
 
 All notable changes to the AI Assistant Kit are documented in this file.
 
+## [1.0.3] - 2026-12-03
+
+### Added & Enhanced
+- **Dual-Mode Live Supabase Auto-Introspection & Deterministic DB Engine (`server/db/supabaseIntrospector.ts`, `scopedDbExecutor.ts`, `deterministicQueryResolver.ts`):**
+  - Automatically discovers public Supabase PostgREST tables & columns, separates organization/sector/owner/search/plan columns, permanently redacts secret columns, and answers `"Who is <id/name>"` and collection/count queries deterministically even when live LLMs skip tool calls or run offline.
+- **Multi-Tenant Sector & Super Admin Personalization (`core/security/scope.ts`, `server/middleware/supabaseScopeResolver.ts`, `server/routes/superAdmin.ts`):**
+  - Verifies Supabase Auth bearer JWTs + profile/membership sector bindings server-side (`service_role`).
+  - `SUPER_ADMIN`: full read access across all Supabase tables, admins, users, and **Free vs. Premium** subscription breakdowns (`GET /super-admin/analytics` + `query_platform_overview` tool).
+  - Sector `ADMIN`: strictly isolated to verified `sectorId` / `organizationId` even across identical shared UI screens.
+  - `USER` / `END_USER`: strictly locked to own `userId` records.
+- **Hybrid BM25 + Vector RAG & Codebase Feature Scanner (`core/providers/rag/bm25.ts`, `store.ts`, `retriever.ts`, `core/rag/featureKnowledgeBuilder.ts`, `scanner/codebaseFeatureScanner.ts`, `server/rag/ensureIngested.ts`):**
+  - Combines dense cosine embeddings with BM25 lexical ranking via Reciprocal Rank Fusion (RRF), fixes `visibility` upsert + SQL RPC `match_assistant_chunks_scoped`, awaits ingestion cleanly on serverless cold starts, and scans host app codebases to document every feature's **What / Where / Who / How / Alternatives**.
+- **Guide Mode & Contextual Chips Fixes (`core/guide/guideCoBrowser.ts`, `server/routes/guideStep.ts`, `core/ui/hooks/useGuideCoBrowser.ts`, `server/chips/suggestionChips.ts`):**
+  - Excludes irrelevant bug/issue routes (e.g., `/admin/bugs`) from export clarifiers, fast-paths confirmed route navigation in `<1ms`, prevents `"signal is aborted without reason"` with explicit abort reasons + shared 5.5s LLM deadline + client DOM fallback + route settlement wait, and generates context-aware 3 follow-up chips anchored to the active query/role/screen.
+- **Free-Tier & Paid API Key Auto-Resilience (`core/providers/providerChain.ts`, `embedder.ts`):**
+  - OpenRouter `402` automatically fails over to `:free` models (`openrouter/free`, `llama-3.3-70b-instruct:free`, `gemini-2.5-flash-lite:free`) while preserving Paid models when credits exist; fixes Gemini `2.5-flash` deprecation check and adds `flash-lite` / Groq `8b-instant` rate-limit retries plus 15-min cooldown on OpenRouter `402` remote embeddings.
+
 ## [1.0.2] - 2026-12-02
 
 ### Added & Enhanced

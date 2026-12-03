@@ -13,9 +13,9 @@ import { OrgCreditStore } from '../core/credits/creditStore.ts';
 import { AssistantRepository } from '../core/history/historyStore.ts';
 import { RazorpayPaymentProvider } from '../core/payments/paymentProvider.ts';
 import { createLlmGateway } from '../core/providers/client.ts';
-import { chunkMarkdown } from '../core/providers/rag/chunker.ts';
 import { createEmbedder } from '../core/providers/rag/embedder.ts';
 import { createVectorStore } from '../core/providers/rag/store.ts';
+import { ensureAdapterKnowledgeIngested } from './rag/ensureIngested.ts';
 import { ActionLogStore } from '../core/security/confirmation.ts';
 import { createIpRateLimiter, ResponseCache } from '../core/security/limits.ts';
 import { createAuthMiddleware, registerKitAdapter } from './auth.ts';
@@ -120,57 +120,15 @@ export function createAssistantServerRouter(options: ServerKitOptions): Router {
   if (adapter) {
     toolRegistry.registerAdapter(adapter);
 
-    // Auto-ingest adapter knowledge snippets & synthesized app/entity inventory at startup
-    const knowledgeDocs = [
-      ...(adapter.knowledge || []).map((k, idx) => ({
-        source: k.id || `knowledge_${idx + 1}.md`,
-        content: `# ${k.title}\n\n${k.content}`,
-        visibility: 'all' as const,
-      })),
-      {
-        source: 'app_capabilities_inventory.md',
-        content: [
-          `# ${adapter.app.name} — App Features & Database Inventory`,
-          adapter.app.shortDescription,
-          '',
-          '## Database Entities',
-          ...(adapter.entities || []).map(
-            (e) => `- **${e.label}** (\`${e.name}\`): searchable by ${e.searchableFields.join(', ')}; fields: ${e.displayFields.map((f) => f.label).join(', ')}`
-          ),
-          '',
-          '## Application Pages & Features',
-          ...(adapter.pages || []).map(
-            (p) => `- **${p.pageName}** (\`${p.route}\`): ${p.description || 'App section'}`
-          ),
-          '',
-          '## Action Tools',
-          ...(adapter.tools || []).map((t) => `- **${t.name}** (${t.risk}): ${t.description}`),
-        ].join('\n'),
-        visibility: 'all' as const,
-      },
-    ];
-
-    void (async () => {
-      try {
-        const chunks = knowledgeDocs.flatMap((doc) =>
-          chunkMarkdown({
-            appId: registered.appId,
-            source: doc.source,
-            markdown: doc.content,
-            visibility: doc.visibility,
-          })
-        );
-        if (chunks.length > 0) {
-          const embeddings = await embedder.embed(chunks.map((c) => c.content));
-          await vectorStore.upsertChunks(
-            registered.appId,
-            chunks.map((c, idx) => ({ ...c, embedding: embeddings[idx] || [] }))
-          );
-        }
-      } catch (err) {
-        logger.warn({ err }, 'Startup knowledge ingestion skipped');
-      }
-    })();
+    // Warm ingestion at startup (also lazily awaited per request in agentLoop/chips for serverless cold starts)
+    void ensureAdapterKnowledgeIngested({
+      appId: registered.appId,
+      adapter,
+      embedder,
+      vectorStore,
+      supabaseUrl: cfg.supabaseUrl,
+      supabaseServiceRoleKey: cfg.supabaseServiceRoleKey,
+    });
   }
 
   const serverDeps: ServerDeps = {
@@ -333,15 +291,16 @@ export function createAssistantServerRouter(options: ServerKitOptions): Router {
 export function mountAssistantRouter(
   app: Express,
   basePathOrConfig: string | ServerKitOptions['config'],
-  maybeConfig?: ServerKitOptions['config'] | ServerKitOptions
+  maybeConfig?: ServerKitOptions['config'] | ServerKitOptions,
+  extraOptions?: Omit<ServerKitOptions, 'config'>
 ): Router {
   const mountPath = typeof basePathOrConfig === 'string' ? basePathOrConfig : '/api/assistant';
   const rawSecond = typeof basePathOrConfig === 'string' ? maybeConfig : basePathOrConfig;
   const isServerOpts = (v: unknown): v is ServerKitOptions =>
     Boolean(v && typeof v === 'object' && 'config' in (v as Record<string, unknown>));
   const opts: ServerKitOptions = isServerOpts(rawSecond)
-    ? rawSecond
-    : { config: (rawSecond as ServerKitOptions['config']) || {} };
+    ? { ...extraOptions, ...rawSecond }
+    : { ...extraOptions, config: (rawSecond as ServerKitOptions['config']) || {} };
 
   const router = createAssistantServerRouter(opts);
   app.use(mountPath, router);
@@ -450,3 +409,8 @@ export * from './tools/registry.ts';
 export * from './tools/types.ts';
 export * from './guides/guideService.ts';
 export * from './chips/suggestionChips.ts';
+export * from './db/supabaseIntrospector.ts';
+export * from './db/scopedDbExecutor.ts';
+export * from './db/deterministicQueryResolver.ts';
+export * from './middleware/supabaseScopeResolver.ts';
+export * from './rag/ensureIngested.ts';

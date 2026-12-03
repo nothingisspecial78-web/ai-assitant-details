@@ -7,14 +7,17 @@ import {
   GUIDE_SYSTEM_PROMPT,
   GuideStepRequestSchema,
   MAX_GUIDE_STEPS,
+  OPENROUTER_FREE_GUIDE_MODELS,
   OPENROUTER_GUIDE_MODELS,
   resolveGuideTroubleshootingStep,
   sanitizeGuideStepDecision,
   type AvailableRouteHint,
+  type GuideRouteMetaHint,
   type GuideStepResponse,
   type GuideTroubleshootingContext,
   type PageMapElement,
 } from '../../core/index.ts';
+import { getRegisteredKitAdapter } from '../auth.ts';
 import { logger, type ServerConfig } from '../config.ts';
 import { checkAndConsume } from '../../core/credits/checkAndConsume.ts';
 import type { OrgCreditStore } from '../../core/credits/creditStore.ts';
@@ -168,6 +171,8 @@ export async function resolveGuideStepDecision(params: {
   pageErrors?: string[];
   userReply?: string;
   troubleshootingContext?: GuideTroubleshootingContext;
+  userRole?: string;
+  routeMetadata?: GuideRouteMetaHint[];
   openRouterApiKey?: string;
   geminiApiKey?: string;
   groqApiKey?: string;
@@ -188,6 +193,8 @@ export async function resolveGuideStepDecision(params: {
     pageErrors = [],
     userReply,
     troubleshootingContext,
+    userRole,
+    routeMetadata = [],
     openRouterApiKey = '',
     geminiApiKey = '',
     groqApiKey = '',
@@ -238,6 +245,8 @@ export async function resolveGuideStepDecision(params: {
         appContext,
         confirmedPath,
         stepNumber,
+        userRole,
+        routeMetadata,
       })
     : null;
 
@@ -317,6 +326,33 @@ export async function resolveGuideStepDecision(params: {
         provider: 'deterministic-fast-path',
       };
     }
+  }
+
+  // Fast-path: When user clicked a route clarification option (e.g. Reports -> /reports),
+  // navigate directly in <1ms without waiting for multiple LLM network roundtrips.
+  if (
+    stepNumber === 1 &&
+    confirmedPath &&
+    preferredRoute &&
+    preferredRoute.trim() &&
+    preferredRoute.trim().replace(/\/+$/, '') !== currentRoute.trim().replace(/\/+$/, '')
+  ) {
+    return {
+      ...buildDeterministicGuideStep({
+        goal,
+        previousStepSummary,
+        pageMap,
+        stepNumber,
+        currentRoute,
+        confirmedPath,
+        preferredTargetId,
+        preferredRoute: preferredRoute.trim(),
+        availableRoutes,
+      }),
+      action: 'navigate',
+      route: preferredRoute.trim(),
+      provider: 'confirmed-route',
+    };
   }
 
   // When user clicked a clarification option with an explicit preferredTargetId, execute that exact control directly
@@ -405,59 +441,78 @@ export async function resolveGuideStepDecision(params: {
     };
   };
 
-  const guideLlmTimeoutMs = Math.max(800, Math.min(timeoutMs, 3500));
+  const sharedDeadlineMs = Date.now() + Math.min(Math.max(timeoutMs, 2500), 5500);
+  const remainingBudgetMs = () => sharedDeadlineMs - Date.now();
 
-  // 1. Primary OpenRouter call (google/gemini-2.5-flash -> groq/llama-3.3-70b-versatile fallback)
-  if (openRouterApiKey) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), guideLlmTimeoutMs);
-    try {
-      const payload = buildOpenRouterGuidePayload({
-        goal,
-        previousStepSummary,
-        currentRoute,
-        stepNumber,
-        pageMap,
-        confirmedPath,
-        preferredTargetId,
-        preferredRoute,
-        availableRoutes,
-        appContext,
-      });
+  // 1. Primary OpenRouter call (with automatic :free downgrade on $0 free-tier 402 responses)
+  if (openRouterApiKey && remainingBudgetMs() > 700) {
+    const stepBudget = Math.max(700, Math.min(2800, remainingBudgetMs()));
+    const basePayload = buildOpenRouterGuidePayload({
+      goal,
+      previousStepSummary,
+      currentRoute,
+      stepNumber,
+      pageMap,
+      confirmedPath,
+      preferredTargetId,
+      preferredRoute,
+      availableRoutes,
+      appContext,
+    });
 
-      const res = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${openRouterApiKey}`,
-          'X-Title': 'Interactive Guide Co-Browser',
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
+    const tryOpenRouterModels = async (modelsList: string[], budgetMs: number): Promise<GuideStepResponse | null> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new Error('GUIDE_OPENROUTER_TIMEOUT')), budgetMs);
+      try {
+        const res = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${openRouterApiKey}`,
+            'X-Title': 'Interactive Guide Co-Browser',
+          },
+          body: JSON.stringify({ ...basePayload, models: modelsList }),
+          signal: controller.signal,
+        });
 
-      if (res.ok) {
-        const data = (await res.json()) as {
-          model?: string;
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const content = data?.choices?.[0]?.message?.content;
-        if (typeof content === 'string') {
-          const parsed = parseGuideJsonResponse(content);
-          if (parsed) {
-            return finalizeParsedDecision(parsed, data.model || 'openrouter');
+        if (res.status === 402) {
+          return { action: 'complete', tip: '__RETRY_FREE__' } as GuideStepResponse;
+        }
+        if (res.ok) {
+          const data = (await res.json()) as {
+            model?: string;
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          const content = data?.choices?.[0]?.message?.content;
+          if (typeof content === 'string') {
+            const parsed = parseGuideJsonResponse(content);
+            if (parsed) {
+              return finalizeParsedDecision(parsed, data.model || 'openrouter');
+            }
           }
         }
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
       }
-    } catch {
-      // Fall through cleanly to next configured live provider or local DOM planner
-    } finally {
-      clearTimeout(timer);
+      return null;
+    };
+
+    const primaryRes = await tryOpenRouterModels(basePayload.models, stepBudget);
+    if (primaryRes?.tip === '__RETRY_FREE__' && remainingBudgetMs() > 700) {
+      const freeRes = await tryOpenRouterModels(
+        [...OPENROUTER_FREE_GUIDE_MODELS],
+        Math.max(700, Math.min(2400, remainingBudgetMs()))
+      );
+      if (freeRes && freeRes.tip !== '__RETRY_FREE__') return freeRes;
+    } else if (primaryRes && primaryRes.tip !== '__RETRY_FREE__') {
+      return primaryRes;
     }
   }
 
   // 2. Direct Gemini fallback via @google/genai when GEMINI_API_KEY is configured
-  if (geminiApiKey) {
+  if (geminiApiKey && remainingBudgetMs() > 700) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const ai = new GoogleGenAI({
@@ -481,8 +536,9 @@ export async function resolveGuideStepDecision(params: {
         appContext,
       });
 
+      const budgetMs = Math.max(700, Math.min(2500, remainingBudgetMs()));
       const timeoutPromise = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Gemini guide-step timeout')), guideLlmTimeoutMs);
+        timer = setTimeout(() => reject(new Error('Gemini guide-step timeout')), budgetMs);
       });
 
       const geminiModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
@@ -517,9 +573,12 @@ export async function resolveGuideStepDecision(params: {
   }
 
   // 3. Direct Groq fallback when GROQ_API_KEY is configured
-  if (groqApiKey) {
+  if (groqApiKey && remainingBudgetMs() > 600) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), guideLlmTimeoutMs);
+    const timer = setTimeout(
+      () => controller.abort(new Error('GUIDE_GROQ_TIMEOUT')),
+      Math.max(600, Math.min(2200, remainingBudgetMs()))
+    );
     try {
       const userJson = buildCompactGuideUserJson({
         goal,
@@ -665,6 +724,15 @@ export function createGuideStepRouter({ cfg, creditStore, fetchImpl }: GuideStep
     } = parsed.data;
 
     try {
+      const reqAppId = typeof req.headers['x-app-id'] === 'string' ? req.headers['x-app-id'] : undefined;
+      const adapter = getRegisteredKitAdapter(reqAppId);
+      const routeMetadata: GuideRouteMetaHint[] = (adapter?.pages || []).map((p) => ({
+        route: p.route,
+        roles: p.roles,
+        category: p.category,
+        description: p.description || p.pageName,
+      }));
+
       const decision = await resolveGuideStepDecision({
         goal,
         previousStepSummary,
@@ -679,6 +747,8 @@ export function createGuideStepRouter({ cfg, creditStore, fetchImpl }: GuideStep
         pageErrors,
         userReply,
         troubleshootingContext,
+        userRole: String(scope.canonicalRole || scope.role || 'PUBLIC'),
+        routeMetadata,
         openRouterApiKey: cfg.openRouterApiKey,
         geminiApiKey: cfg.geminiApiKey,
         groqApiKey: cfg.groqApiKey,

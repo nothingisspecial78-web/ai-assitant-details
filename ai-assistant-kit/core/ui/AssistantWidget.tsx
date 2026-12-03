@@ -676,7 +676,7 @@ export function AssistantWidget({
 
     return () => {
       clearTimeout(timer);
-      controller.abort();
+      controller.abort('CHIP_EFFECT_CLEANUP');
     };
   }, [open, reactivePagePath, getAuthToken, apiUrl, appId, personalization.preferredLanguage, userKey, messages.length]);
 

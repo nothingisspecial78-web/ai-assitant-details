@@ -236,10 +236,21 @@ export type FeaturesConfig = z.infer<typeof FeaturesConfigSchema>;
 // ==============================================================================
 // 11. Knowledge / RAG Extension Point Schema
 // ==============================================================================
+export const ChunkVisibilitySchema = z.enum([
+  'all',
+  'public',
+  'user',
+  'manager',
+  'admin',
+  'super_admin',
+]);
+
 export const KnowledgeDocSchema = z.object({
-  id: z.string().min(1),
+  id: z.string().min(1).optional(),
+  source: z.string().min(1).optional(),
   title: z.string().min(1),
   content: z.string().optional(),
+  visibility: ChunkVisibilitySchema.optional(),
   uri: z.string().optional(),
   tags: z.array(z.string()).optional(),
 });

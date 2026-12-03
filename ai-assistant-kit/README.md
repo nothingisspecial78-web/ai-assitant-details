@@ -237,10 +237,11 @@ Extracting `ai-assistant-kit.zip` produces exactly ONE root folder `ai-assistant
   core/
     ui/                         <- Chat panel, context menu, composer, chips, avatar
     engine/                     <- Chat orchestrator, dataset memory, streaming
-    providers/                  <- OpenRouter, Gemini, Groq router & circuit breaker
-    tools/                      <- Tool registry, parameter schemas, confirmation flow
-    security/                   <- Role scoping, session resolver, injection guards
-    guide/                      <- Walkthrough engine, avatar controller, speech synth
+    providers/                  <- OpenRouter, Gemini, Groq router (Free & Paid), Hybrid RAG (BM25 + Dense RRF)
+    rag/                        <- Feature & workflow knowledge builder (`what / where / who / how / alternatives`)
+    tools/                      <- Tool registry & confirmation flow
+    security/                   <- Multi-tenant role scoping (`scope.ts`, `publicGuard.ts`, confirmation)
+    guide/                      <- Walkthrough engine, DOM co-browser, avatar controller, speech synth
     credits/                    <- Credit meter, monthly reset, atomic decrement
     payments/                   <- Razorpay test order creation, HMAC verification
     import-export/              <- XLSX/CSV parsers, Unicode PDF/Word exporters
@@ -248,9 +249,9 @@ Extracting `ai-assistant-kit.zip` produces exactly ONE root folder `ai-assistant
     history/                    <- Per-user chat history store and API
     usage/                      <- Metering and audit logging
     i18n/                       <- English default and Malayalam locale files
-    theme/                      <- Design tokens and CSS variable injectors
+    ui/                         <- Panel, composer, chips, Guide hooks & 3D canvas
   adapter/
-    contract.ts                 <- Complete 12-key TypeScript contract
+    contract.ts                 <- Complete 12-key TypeScript contract (+ `supabase` & `featureMap`)
     app.config.ts               <- Fully worked reference app config (Khazna Ledger)
     app.config.TEMPLATE.ts      <- Empty starter template with comments for new apps
     entities/                   <- Reference entity definitions
@@ -259,12 +260,16 @@ Extracting `ai-assistant-kit.zip` produces exactly ONE root folder `ai-assistant
     tools/                      <- Reference custom action tools
     export-definitions/         <- Reference export specifications
     import-templates/           <- Reference spreadsheet import templates
+  scanner/
+    codebaseFeatureScanner.ts   <- Static host-app route, UI control, table & role scanner CLI
   server/
-    index.ts                    <- Express router & runtime creator
-    routes/                     <- Chat, history, credits, payments, upload endpoints
-    middleware/                 <- Auth, role scoping, credit validation
+    index.ts                    <- Express router, Next.js handler & runtime creator
+    db/                         <- Supabase OpenAPI schema introspector, scoped DB executor & deterministic query resolver
+    rag/                        <- Serverless-safe awaited knowledge ingestion (`ensureIngested.ts`)
+    routes/                     <- Chat, guide-step, guides, chips, billing, payments, upload, actions, super-admin
+    middleware/                 <- Verified Supabase JWT + profile tenant scope resolver
   db/
-    schema/                     <- SQL tables for conversations, credits, audit logs
+    schema/                     <- SQL tables & pgvector `match_assistant_chunks_scoped` RPC
     rules/                      <- PostgreSQL Row Level Security (RLS) policies
     migrations/                 <- Additive migration scripts
   assets/
@@ -273,10 +278,14 @@ Extracting `ai-assistant-kit.zip` produces exactly ONE root folder `ai-assistant
     fonts/                      <- Unicode Noto Sans Malayalam & Arabic fonts
   tests/
     role-matrix/                <- Multi-role cross-scope leakage tests
-    provider-fallback/          <- OpenRouter -> Gemini -> Groq failover tests
+    provider-fallback/          <- Free & Paid key failover tests (OpenRouter -> Gemini -> Groq)
+    db-introspection/           <- Super Admin analytics, Sector Admin isolation & deterministic `"Who is X"` tests
+    rag-hybrid/                 <- Hybrid BM25 + vector RRF, visibility gating & scanner tests
+    guide-and-chips/            <- Guide route filtering, AbortError recovery & contextual chips tests
     import-export/              <- Multi-format document generation tests
     guide/                      <- 3D avatar navigation & gaze tracking tests
     credits-payments/           <- Credit exhaustion & Razorpay HMAC tests
+    server-integration/         <- Mounted Express router & URL helper tests
 ```
 
 Place the extracted folder directly in your project root: `./ai-assistant-kit/`.
@@ -494,9 +503,10 @@ export const leaveLogAdapter = defineAssistantAdapter({
 
 | Variable Name | Purpose | Where to Get | Deployment Dashboard |
 | :--- | :--- | :--- | :--- |
-| `OPENROUTER_API_KEY` | Primary AI provider | https://openrouter.ai/keys | Server Environment |
-| `GEMINI_API_KEY` | Secondary AI provider & Vision | https://aistudio.google.com/app/apikey | Server Environment |
-| `GROQ_API_KEY` | Tertiary high-speed fallback | https://console.groq.com/keys | Server Environment |
+| `OPENROUTER_API_KEY` | Primary AI provider (auto `:free` fallback on `402` for Free Tier; paid models on Paid Tier) | https://openrouter.ai/keys | Server Environment |
+| `OPENROUTER_FREE_MODEL` | Optional override for `$0` Free Tier OpenRouter model (default `openrouter/free`) | OpenRouter Docs | Server Environment |
+| `GEMINI_API_KEY` | Secondary AI provider, Vision & `gemini-embedding-001` (works with Free & Paid keys) | https://aistudio.google.com/app/apikey | Server Environment |
+| `GROQ_API_KEY` | Tertiary high-speed fallback (works with Free & Paid keys) | https://console.groq.com/keys | Server Environment |
 | `SUPABASE_URL` | PostgreSQL & pgvector endpoint | Supabase Project Settings -> API | Server Environment |
 | `SUPABASE_SERVICE_ROLE_KEY` | Privileged DB client for credits/audit | Supabase Project Settings -> API | Server Environment (Secret) |
 | `SUPABASE_ANON_KEY` | Public anon key for client RLS | Supabase Project Settings -> API | Client & Server Environment |
@@ -641,9 +651,27 @@ guideFlows: [
 - **Cause**: Custom `/billing/status` endpoint omitted `creditsMonthlyAllowance` from the JSON response.
 - **Fix**: Always mount `createBillingRouter` (included automatically in `createAssistantServerRouter`), or return `{ creditsRemaining: 100, creditsMonthlyAllowance: 100, ... }`. `AssistantWidget.tsx` and `Panel.tsx` also safely default missing `creditsMonthlyAllowance` values to `100`.
 
+### 8. `"signal is aborted without reason"` or Guide Mode stalling after `"Starting guided walkthrough..."`
+- **Cause**: Older guide requests aborted without an explicit reason after 10s while waiting on sequential LLMs or async Next.js route mounting, leaving the panel stuck.
+- **Fix**: `server/routes/guideStep.ts` now shares a strict 5.5s total LLM deadline, fast-paths confirmed route navigation (`confirmed-route`) in `<1ms`, and filters irrelevant routes (such as `/admin/bugs`) from export/financial clarifiers. Client-side `useGuideCoBrowser.ts` uses an 18s timeout with explicit reason, waits smoothly for DOM route settlement, and automatically falls back to deterministic local DOM planning if offline or timed out.
+
+### 9. `"Who is 1027"` returns `"I don't have enough documentation context"` or Free-Tier API key fails `402`
+- **Cause**: Either `entities[]` lacked search handlers for Supabase tables, external LLM skipped tool calls / failed with `$0` OpenRouter `402`, or serverless cold start hadn't finished startup RAG ingestion.
+- **Fix**: Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` on the server. The kit now automatically introspects public Supabase tables (`server/db/supabaseIntrospector.ts`), enforces strict role/sector isolation (`SUPER_ADMIN` platform-wide analytics including Free vs. Premium counts vs. isolated Sector `ADMIN` vs. self-only `USER`), resolves entity/table lookups deterministically (`server/db/deterministicQueryResolver.ts`), awaits Hybrid BM25+Vector RAG indexing (`server/rag/ensureIngested.ts`), and auto-falls back from OpenRouter paid models to `:free` models on `402` while preserving configured Paid models when credits exist.
+
 ---
 
-## 14. Extension Points (Future Roadmap)
+## 14. New-App Automated Setup & Master Integration Prompt
+
+When integrating `./ai-assistant-kit/` into a new application, run the codebase scanner first:
+```bash
+node --experimental-strip-types ./ai-assistant-kit/scanner/codebaseFeatureScanner.ts --root . --out ./ai-assistant-kit/adapter/feature-map.generated.json --md ./ASSISTANT_APP_FEATURES.md
+```
+Then wire `feature-map.generated.json` into `adapter/app.config.ts` (`featureMap`) and configure `supabase` + verified server role/sector resolution. See [INTEGRATION_PROMPT.md](./INTEGRATION_PROMPT.md) for the complete ready-to-paste prompt for coding agents.
+
+---
+
+## 15. Extension Points (Future Roadmap)
 
 The AI Assistant Kit is architected with clean module boundaries for future extensions:
 1. **Universal App Integration SDK**: Drop-in web component wrapper for non-React frameworks (Vue, Svelte, Angular, Vanilla JS).

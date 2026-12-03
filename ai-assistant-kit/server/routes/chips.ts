@@ -41,6 +41,7 @@ export function createChipsRouter(params: {
       );
 
       const recentActivity = getUserRecentActivity(appId, scope, scope.userId);
+      const recentTopic = typeof req.query.topic === 'string' ? req.query.topic : undefined;
 
       const result = getSuggestionChips(
         { userId: scope.userId, role: scope.role, scope },
@@ -50,6 +51,7 @@ export function createChipsRouter(params: {
           appId,
           lang,
           chipUsageMap,
+          recentTopic,
         }
       );
 
@@ -101,7 +103,9 @@ export function createChipsRouter(params: {
   router.post('/activity/abandoned', async (req: Request, res: Response) => {
     try {
       const scope = await extractAccessScope(req, cfg, { defaultUnauthenticatedRole: 'PUBLIC' });
-      const appId = String(req.body?.appId || req.headers['x-app-id'] || 'khazna-ledger').trim();
+      const appId = String(
+        req.body?.appId || req.headers['x-app-id'] || getRegisteredKitAdapter()?.app?.id || 'default-app'
+      ).trim();
       const formType = String(req.body?.formType || 'FORM').trim();
       const title = String(req.body?.title || formType).trim();
       const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : undefined;

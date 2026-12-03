@@ -89,14 +89,16 @@ export function makeDatasetContextKey(
   const role = scope?.role || 'PUBLIC';
   const uid = scope?.userId || 'anon';
   const org = scope && 'organizationId' in scope ? scope.organizationId || '' : '';
-  return `${appId}::${conv}::${role}::${uid}::${org}`;
+  const sector = scope?.sectorId || scope?.scopeId || '';
+  return `${appId}::${conv}::${role}::${uid}::${org}::${sector}`;
 }
 
 export function makeUserActivityKey(appId: string, scope?: AccessScope, userIdFallback?: string): string {
   const role = scope?.role || 'PUBLIC';
   const uid = scope?.userId || userIdFallback || 'anon';
   const org = scope && 'organizationId' in scope ? scope.organizationId || '' : '';
-  return `${appId}::${role}::${uid}::${org}`;
+  const sector = scope?.sectorId || scope?.scopeId || '';
+  return `${appId}::${role}::${uid}::${org}::${sector}`;
 }
 
 export function saveConversationDataset(

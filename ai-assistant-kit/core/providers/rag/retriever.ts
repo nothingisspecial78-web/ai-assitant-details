@@ -1,4 +1,4 @@
-import type { AppProfile, RetrievedChunk, RightClickContext, SourceCitation } from '../../schemas.ts';
+import type { AppProfile, ChunkVisibility, RetrievedChunk, RightClickContext, SourceCitation } from '../../schemas.ts';
 import { resolveCanonicalRole, type AccessScope } from '../../security/scope.ts';
 import { chunkMarkdown } from './chunker.ts';
 import type { Embedder } from './embedder.ts';
@@ -92,6 +92,25 @@ export function buildRetrievalQuery(
   return parts.filter(Boolean).join(' ').trim();
 }
 
+/** Resolves document chunk visibility buckets permitted for the given caller scope. */
+export function allowedVisibilitiesForScope(scope?: AccessScope): ChunkVisibility[] {
+  if (!scope) return ['all', 'public'];
+  const canonical = scope.canonicalRole || resolveCanonicalRole(scope.role);
+  if (canonical === 'SUPER_ADMIN') {
+    return ['all', 'public', 'user', 'manager', 'admin', 'super_admin'];
+  }
+  if (canonical === 'ADMIN') {
+    return ['all', 'public', 'user', 'manager', 'admin'];
+  }
+  if (canonical === 'SCOPED_MANAGER') {
+    return ['all', 'public', 'user', 'manager'];
+  }
+  if (canonical === 'END_USER') {
+    return ['all', 'public', 'user'];
+  }
+  return ['all', 'public'];
+}
+
 export async function retrieveForQuery(params: {
   profile: AppProfile;
   question: string;
@@ -101,22 +120,17 @@ export async function retrieveForQuery(params: {
   store: VectorStore;
   bypassOutOfScopeGuard?: boolean;
   scope?: AccessScope;
-  allowedVisibilities?: Array<'all' | 'manager' | 'admin'>;
+  allowedVisibilities?: ChunkVisibility[];
+  routePath?: string;
 }): Promise<RetrievalOutcome> {
   const queryText = buildRetrievalQuery(params.question, params.context, params.contexts);
   const queryEmbedding = await params.embedder.embedOne(queryText);
 
-  let visibilities = params.allowedVisibilities;
-  if (!visibilities && params.scope) {
-    const canonical = params.scope.canonicalRole || resolveCanonicalRole(params.scope.role);
-    if (canonical === 'SUPER_ADMIN' || canonical === 'ADMIN') {
-      visibilities = ['all', 'manager', 'admin'];
-    } else if (canonical === 'SCOPED_MANAGER') {
-      visibilities = ['all', 'manager'];
-    } else {
-      visibilities = ['all'];
-    }
-  }
+  const visibilities = params.allowedVisibilities || allowedVisibilitiesForScope(params.scope);
+  const routePath =
+    params.routePath ||
+    params.context?.routePath ||
+    params.contexts?.[0]?.routePath;
 
   const lowerQ = params.question.toLowerCase();
   const isEntityLookup = /\b(who\s+is|where\s+is|tell\s+me\s+about|how\s+much\s+does|is\s+\S+\s+on\s+leave)\b/i.test(lowerQ);
@@ -127,15 +141,16 @@ export async function retrieveForQuery(params: {
     );
 
   const topK = params.profile.retrieval?.topK ?? 5;
-  const minScore = params.profile.retrieval?.minScore ?? 0.25;
+  const minScore = params.profile.retrieval?.minScore ?? 0.22;
 
   const rawTopAll = await params.store.query({
     appId: params.profile.appId,
     queryEmbedding,
     queryText,
-    topK: topK + 3,
+    topK: topK + 4,
     minScore: 0,
     allowedVisibilities: visibilities,
+    routePath,
   });
 
   const rawTop = (

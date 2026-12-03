@@ -12,6 +12,7 @@ import {
   type SourceCitation,
 } from '../../core/index.ts';
 import { createConfirmationToken, type ActionLogStore } from '../../core/security/confirmation.ts';
+import { getUserRecentActivity } from '../../core/engine/datasetState.ts';
 import { detectLanguage, wrapUntrustedData } from '../../core/security/sanitize.ts';
 import type { ResponseCache } from '../../core/security/limits.ts';
 import type { AccessScope } from '../../core/security/scope.ts';
@@ -32,7 +33,9 @@ import type { OrgCreditStore } from '../../core/credits/creditStore.ts';
 import { getRegisteredKitAdapter } from '../auth.ts';
 import type { ServerConfig } from '../config.ts';
 import type { ToolRegistry } from '../tools/registry.ts';
-import { getSuggestionChips } from '../chips/suggestionChips.ts';
+import { buildContextualFollowUpChips } from '../chips/suggestionChips.ts';
+import { resolveDeterministicDatabaseQuery } from '../db/deterministicQueryResolver.ts';
+import { ensureAdapterKnowledgeIngested } from '../rag/ensureIngested.ts';
 
 function trimHistory(messages: ChatMessage[], maxTokens = DEFAULT_MAX_HISTORY_TOKENS): ChatMessage[] {
   const kept: ChatMessage[] = [];
@@ -192,6 +195,7 @@ export async function runChatAgent(params: {
     llm,
     toolRegistry,
     actionStore,
+    creditStore,
     emit,
     signal,
   } = params;
@@ -251,23 +255,83 @@ export async function runChatAgent(params: {
     }
   }
 
-  emit({ type: 'status', phase: 'retrieving', label: 'Searching app context…' });
+  emit({ type: 'status', phase: 'retrieving', label: 'Searching app context & live database…' });
+
+  // Serverless-safe awaited knowledge + Supabase schema indexing on cold start (hash-skipped if warm)
+  await ensureAdapterKnowledgeIngested({
+    appId: profile.appId,
+    adapter,
+    embedder,
+    vectorStore,
+    supabaseUrl: cfg.supabaseUrl,
+    supabaseServiceRoleKey: cfg.supabaseServiceRoleKey,
+  });
+
+  const activeScope: AccessScope = scope || { role: 'PUBLIC', userId };
+
+  // Deterministic live DB lookup / Super Admin analytics / strict role-isolation check
+  const dbResolution = await resolveDeterministicDatabaseQuery({
+    question: latestQuestion,
+    appId: profile.appId,
+    adapter,
+    scope: activeScope,
+    conversationId,
+    appState,
+    creditStore,
+    supabaseUrl: cfg.supabaseUrl,
+    supabaseServiceRoleKey: cfg.supabaseServiceRoleKey,
+  });
+
+  if (dbResolution.handled && dbResolution.denied) {
+    emit({ type: 'token', delta: dbResolution.answerMarkdown });
+    const deniedChips = buildContextualFollowUpChips({
+      question: latestQuestion,
+      scope: activeScope,
+      appId: profile.appId,
+      pathname: context?.routePath || (typeof appState?.pathname === 'string' ? appState.pathname : '/'),
+      dbResolution,
+      recentActivity: getUserRecentActivity(profile.appId, activeScope, userId),
+      lang,
+    });
+    if (deniedChips.length > 0) {
+      emit({ type: 'follow_up_chips', chips: deniedChips });
+    }
+    const latencyMs = Date.now() - startedAt;
+    emit({
+      type: 'done',
+      refusal: true,
+      model: 'scope-enforcer',
+      provider: 'scope-enforcer',
+      latencyMs,
+      sources: [],
+    });
+    return {
+      fullText: dbResolution.answerMarkdown,
+      refusal: true,
+      modelUsed: 'scope-enforcer',
+      model: 'scope-enforcer',
+      provider: 'scope-enforcer',
+      latencyMs,
+      sources: [],
+    };
+  }
 
   const retrieval = await retrieveForQuery({
     profile,
     question: latestQuestion,
     context,
     contexts,
-    scope,
+    scope: activeScope,
     embedder,
     store: vectorStore,
+    routePath: context?.routePath || (typeof appState?.pathname === 'string' ? appState.pathname : undefined),
   }).catch(() => ({ chunks: [] as RetrievedChunk[], citations: [] as SourceCitation[] }));
 
   const sysPrompt = buildAdapterSystemPrompt({
     profile,
     language: lang,
     chunks: retrieval.chunks,
-    scope,
+    scope: activeScope,
     context,
     contexts,
     personalization,
@@ -276,6 +340,12 @@ export async function runChatAgent(params: {
 
   const trimmed = trimHistory(messages);
   const llmMessages: LlmChatMessage[] = [{ role: 'system', content: sysPrompt }];
+  if (dbResolution.handled && dbResolution.groundedFactsForLlm) {
+    llmMessages.push({
+      role: 'system',
+      content: `PRE-VERIFIED LIVE DATABASE RESULTS (strictly scoped to caller's role; cite ONLY these verified facts if answering from database):\n${wrapUntrustedData('verified_db_query', dbResolution.groundedFactsForLlm)}`,
+    });
+  }
 
   for (let i = 0; i < trimmed.length; i += 1) {
     const m = trimmed[i];
@@ -410,6 +480,7 @@ export async function runChatAgent(params: {
           authToken,
           cfg,
           actionStore,
+          creditStore,
           appState,
           scope,
           conversationId,
@@ -444,33 +515,73 @@ export async function runChatAgent(params: {
   }
 
   if (!fullText) {
-    const streamed = await llm.streamChat({
-      model: cfg.modelFast,
-      messages: llmMessages,
-      onDelta: (delta) => emit({ type: 'token', delta }),
-      onStreamReset: () => emit({ type: 'stream_reset', reason: 'provider_failover' }),
-      retrievedChunks: retrieval.chunks,
-      language: lang,
-      signal,
-    });
-    fullText = streamed.fullText;
-    modelUsed = streamed.modelUsed || modelUsed;
-    providerUsed = streamed.provider || providerUsed;
+    if (
+      dbResolution.handled &&
+      dbResolution.answerMarkdown &&
+      (!llm.hasLiveProvider || dbResolution.rowCount === 0)
+    ) {
+      fullText = dbResolution.answerMarkdown;
+      modelUsed = 'deterministic-db-engine';
+      providerUsed = 'deterministic-db';
+      emit({ type: 'token', delta: fullText });
+    } else {
+      try {
+        const streamed = await llm.streamChat({
+          model: cfg.modelFast,
+          messages: llmMessages,
+          onDelta: (delta) => emit({ type: 'token', delta }),
+          onStreamReset: () => emit({ type: 'stream_reset', reason: 'provider_failover' }),
+          retrievedChunks: retrieval.chunks,
+          language: lang,
+          signal,
+        });
+        const weakOrLocal =
+          streamed.provider === 'local' ||
+          /could not match an exact record|don'?t have enough documentation context/i.test(streamed.fullText);
+        if (weakOrLocal && dbResolution.handled && dbResolution.answerMarkdown) {
+          emit({ type: 'stream_reset', reason: 'deterministic_db_fallback' });
+          fullText = dbResolution.answerMarkdown;
+          modelUsed = 'deterministic-db-fallback';
+          providerUsed = 'deterministic-db';
+          emit({ type: 'token', delta: fullText });
+        } else {
+          fullText = streamed.fullText;
+          modelUsed = streamed.modelUsed || modelUsed;
+          providerUsed = streamed.provider || providerUsed;
+        }
+      } catch (err) {
+        if (dbResolution.handled && dbResolution.answerMarkdown) {
+          fullText = dbResolution.answerMarkdown;
+          modelUsed = 'deterministic-db-fallback';
+          providerUsed = 'deterministic-db';
+          emit({ type: 'token', delta: fullText });
+        } else {
+          throw err;
+        }
+      }
+    }
   } else {
     emit({ type: 'token', delta: fullText });
   }
 
-  const chips = getSuggestionChips(
-    { userId, role: String(scope?.role || 'PUBLIC'), scope },
-    { pathname: context?.routePath || '/' },
-    undefined,
-    { appId: profile.appId, lang }
-  ).chips;
+  const recentActivity = getUserRecentActivity(profile.appId, activeScope, userId);
+  const currentPathname =
+    context?.routePath || (typeof appState?.pathname === 'string' ? appState.pathname : '/');
+  const chips = buildContextualFollowUpChips({
+    question: latestQuestion,
+    scope: activeScope,
+    appId: profile.appId,
+    pathname: currentPathname,
+    dbResolution,
+    retrievedChunks: retrieval.chunks,
+    recentActivity,
+    lang,
+  });
 
   if (chips.length > 0) {
     emit({
       type: 'follow_up_chips',
-      chips: chips.map((c) => ({ id: c.id, label: c.label, prompt: c.prompt })),
+      chips,
     });
   }
 

@@ -109,13 +109,13 @@ export class CircuitBreaker {
     return true;
   }
 
-  recordSuccess(latencyMs: number): void {
+  recordSuccess(latencyMs = 0): void {
     this.failureCount = 0;
     this.state = 'closed';
     this.lastLatencyMs = latencyMs;
   }
 
-  recordFailure(reason: string): void {
+  recordFailure(reason = 'provider error'): void {
     this.failureCount += 1;
     this.lastFailureTime = Date.now();
     this.lastFailureReason = reason;
@@ -197,13 +197,46 @@ function sanitizeMessagesForOpenAi(messages: LlmChatMessage[]): LlmChatMessage[]
   });
 }
 
-// 1. OpenRouter Provider (FIRST in default chain)
+export const DEFAULT_OPENROUTER_FREE_MODELS = [
+  'openrouter/free',
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'google/gemini-2.5-flash-lite:free',
+] as const;
+
+function isCreditOrModelQuotaError(err: unknown): boolean {
+  const anyErr = err as { status?: number; code?: string; message?: string } | undefined;
+  const status = Number(anyErr?.status || 0);
+  const msg = String(anyErr?.message || err || '').toLowerCase();
+  if (status === 402) return true;
+  return (
+    /insufficient\s+credits|requires?\s+more\s+credits|payment\s+required|402\b|no\s+allowed\s+providers|not\s+available\s+on\s+free/i.test(
+      msg
+    )
+  );
+}
+
+function isRateLimitOrPayloadError(err: unknown): boolean {
+  const anyErr = err as { status?: number; message?: string } | undefined;
+  const status = Number(anyErr?.status || 0);
+  const msg = String(anyErr?.message || err || '').toLowerCase();
+  return (
+    status === 429 ||
+    status === 413 ||
+    status === 503 ||
+    /rate\s*limit|resource_exhausted|quota\s+exceeded|too\s+many\s+requests|tokens\s+per\s+minute|429\b/i.test(
+      msg
+    )
+  );
+}
+
+// 1. OpenRouter Provider (FIRST in default chain; seamlessly supports Paid and $0 Free-Tier keys)
 export class OpenRouterProvider implements LLMProvider {
   readonly name = 'openrouter' as const;
   readonly supports = { tools: true, vision: true };
   readonly breaker: CircuitBreaker;
   private client: OpenAI | null = null;
   private readonly cfg: KitRuntimeConfigLike;
+  private preferFreeModelUntilMs = 0;
 
   constructor(
     cfg: KitRuntimeConfigLike,
@@ -226,16 +259,39 @@ export class OpenRouterProvider implements LLMProvider {
   }
 
   getModelName(type: 'fast' | 'strong' | 'vision'): string {
+    if (Date.now() < this.preferFreeModelUntilMs) {
+      return process.env.OPENROUTER_FREE_MODEL?.trim() || DEFAULT_OPENROUTER_FREE_MODELS[0];
+    }
     if (type === 'vision') {
-      return process.env.OPENROUTER_MODEL_VISION || 'openai/gpt-4o-mini';
+      return (
+        process.env.OPENROUTER_MODEL_VISION ||
+        this.cfg.modelVision ||
+        this.cfg.modelFast ||
+        'openai/gpt-4o-mini'
+      );
     }
     if (type === 'strong') {
-      return process.env.OPENROUTER_MODEL_STRONG || 'openai/gpt-4o-mini';
+      return (
+        process.env.OPENROUTER_MODEL_STRONG ||
+        this.cfg.modelStrong ||
+        this.cfg.modelFast ||
+        'openai/gpt-4o-mini'
+      );
     }
-    return process.env.OPENROUTER_MODEL_FAST || 'openai/gpt-4o-mini';
+    return process.env.OPENROUTER_MODEL_FAST || this.cfg.modelFast || 'openai/gpt-4o-mini';
   }
 
-  async chatStream(
+  private getFreeFallbackCandidates(attemptedModel: string): string[] {
+    const customFree = process.env.OPENROUTER_FREE_MODEL?.trim();
+    const list = [
+      ...(customFree ? [customFree] : []),
+      ...DEFAULT_OPENROUTER_FREE_MODELS,
+    ];
+    return Array.from(new Set(list)).filter((m) => m !== attemptedModel);
+  }
+
+  private async runChatStreamWithModel(
+    model: string,
     req: NormalizedChatRequest,
     opts: {
       signal?: AbortSignal;
@@ -244,16 +300,19 @@ export class OpenRouterProvider implements LLMProvider {
       totalTimeoutMs?: number;
     }
   ): Promise<{ fullText: string; modelUsed: string; ttftMs: number; totalMs: number }> {
-    if (!this.client) throw new Error('OpenRouter API key is not configured');
-    const model = this.getModelName(req.modelType);
     const start = Date.now();
     let ttftMs = 0;
     let firstTokenReceived = false;
 
     const controller = new AbortController();
-    const abortCombined = () => controller.abort();
+    const abortCombined = () =>
+      controller.abort(opts.signal?.reason || new Error('PARENT_SIGNAL_ABORTED'));
     if (opts.signal) {
-      opts.signal.addEventListener('abort', abortCombined);
+      if (opts.signal.aborted) {
+        abortCombined();
+      } else {
+        opts.signal.addEventListener('abort', abortCombined);
+      }
     }
 
     const ttftTimeout = setTimeout(() => {
@@ -267,7 +326,7 @@ export class OpenRouterProvider implements LLMProvider {
     }, opts.totalTimeoutMs || 45000);
 
     try {
-      const stream = await this.client.chat.completions.create(
+      const stream = await this.client!.chat.completions.create(
         {
           model,
           messages: req.messages as unknown as OpenAI.Chat.Completions.ChatCompletionMessageParam[],
@@ -299,10 +358,6 @@ export class OpenRouterProvider implements LLMProvider {
       const totalMs = Date.now() - start;
       this.breaker.recordSuccess(totalMs);
       return { fullText, modelUsed: `openrouter:${model}`, ttftMs: ttftMs || totalMs, totalMs };
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      this.breaker.recordFailure(errMsg);
-      throw err;
     } finally {
       clearTimeout(ttftTimeout);
       clearTimeout(totalTimeout);
@@ -312,52 +367,105 @@ export class OpenRouterProvider implements LLMProvider {
     }
   }
 
+  async chatStream(
+    req: NormalizedChatRequest,
+    opts: {
+      signal?: AbortSignal;
+      onDelta: (token: string) => void;
+      firstTokenTimeoutMs?: number;
+      totalTimeoutMs?: number;
+    }
+  ): Promise<{ fullText: string; modelUsed: string; ttftMs: number; totalMs: number }> {
+    if (!this.client) throw new Error('OpenRouter API key is not configured');
+    const primaryModel = this.getModelName(req.modelType);
+    try {
+      return await this.runChatStreamWithModel(primaryModel, req, opts);
+    } catch (err) {
+      if (isCreditOrModelQuotaError(err) || isRateLimitOrPayloadError(err)) {
+        if (isCreditOrModelQuotaError(err)) {
+          this.preferFreeModelUntilMs = Date.now() + 30 * 60 * 1000;
+        }
+        for (const freeModel of this.getFreeFallbackCandidates(primaryModel)) {
+          if (opts.signal?.aborted) break;
+          try {
+            return await this.runChatStreamWithModel(freeModel, req, opts);
+          } catch {
+            // Try next free candidate before yielding to Gemini/Groq
+          }
+        }
+      }
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.breaker.recordFailure(errMsg);
+      throw err;
+    }
+  }
+
+  private async runToolsWithModel(
+    model: string,
+    req: NormalizedToolRequest,
+    opts: { signal?: AbortSignal; totalTimeoutMs?: number }
+  ): Promise<LlmCompletionResult> {
+    const start = Date.now();
+    const res = await this.client!.chat.completions.create(
+      {
+        model,
+        messages: req.messages as unknown as OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+        tools: req.tools as unknown as OpenAI.Chat.Completions.ChatCompletionTool[],
+        tool_choice: 'auto',
+        temperature: 0.1,
+        max_tokens: Math.min(req.maxTokens ?? 650, 700),
+      },
+      { signal: opts.signal }
+    );
+
+    const msg = res.choices?.[0]?.message;
+    const content = msg?.content || '';
+    const toolCalls = (msg?.tool_calls || [])
+      .filter((tc): tc is Extract<typeof tc, { type: 'function' }> => tc.type === 'function')
+      .map((tc) => ({
+        id: tc.id,
+        name: tc.function.name,
+        argumentsJson: tc.function.arguments,
+      }));
+
+    const totalMs = Date.now() - start;
+    this.breaker.recordSuccess(totalMs);
+    return {
+      content,
+      toolCalls,
+      modelUsed: `openrouter:${model}`,
+      usage: res.usage
+        ? {
+            promptTokens: res.usage.prompt_tokens,
+            completionTokens: res.usage.completion_tokens,
+            totalTokens: res.usage.total_tokens,
+          }
+        : undefined,
+    };
+  }
+
   async completeWithTools(
     req: NormalizedToolRequest,
     opts: { signal?: AbortSignal; totalTimeoutMs?: number }
   ): Promise<LlmCompletionResult> {
     if (!this.client) throw new Error('OpenRouter API key is not configured');
-    const model = this.getModelName(req.modelType);
-    const start = Date.now();
-
+    const primaryModel = this.getModelName(req.modelType);
     try {
-      const res = await this.client.chat.completions.create(
-        {
-          model,
-          messages: req.messages as unknown as OpenAI.Chat.Completions.ChatCompletionMessageParam[],
-          tools: req.tools as unknown as OpenAI.Chat.Completions.ChatCompletionTool[],
-          tool_choice: 'auto',
-          temperature: 0.1,
-          max_tokens: Math.min(req.maxTokens ?? 650, 700),
-        },
-        { signal: opts.signal }
-      );
-
-      const msg = res.choices?.[0]?.message;
-      const content = msg?.content || '';
-      const toolCalls = (msg?.tool_calls || [])
-        .filter((tc): tc is Extract<typeof tc, { type: 'function' }> => tc.type === 'function')
-        .map((tc) => ({
-          id: tc.id,
-          name: tc.function.name,
-          argumentsJson: tc.function.arguments,
-        }));
-
-      const totalMs = Date.now() - start;
-      this.breaker.recordSuccess(totalMs);
-      return {
-        content,
-        toolCalls,
-        modelUsed: `openrouter:${model}`,
-        usage: res.usage
-          ? {
-              promptTokens: res.usage.prompt_tokens,
-              completionTokens: res.usage.completion_tokens,
-              totalTokens: res.usage.total_tokens,
-            }
-          : undefined,
-      };
+      return await this.runToolsWithModel(primaryModel, req, opts);
     } catch (err) {
+      if (isCreditOrModelQuotaError(err) || isRateLimitOrPayloadError(err)) {
+        if (isCreditOrModelQuotaError(err)) {
+          this.preferFreeModelUntilMs = Date.now() + 30 * 60 * 1000;
+        }
+        for (const freeModel of this.getFreeFallbackCandidates(primaryModel)) {
+          if (opts.signal?.aborted) break;
+          try {
+            return await this.runToolsWithModel(freeModel, req, opts);
+          } catch {
+            // Try next free candidate
+          }
+        }
+      }
       const errMsg = err instanceof Error ? err.message : String(err);
       this.breaker.recordFailure(errMsg);
       throw err;
@@ -534,10 +642,10 @@ function convertMessagesToGemini(messages: LlmChatMessage[]): {
 
 function isDeprecatedGeminiModel(model?: string): boolean {
   if (!model) return true;
-  return /^gemini-(?:1\.5|2\.0|2\.5-flash$)|^gemini-pro$/i.test(model.trim());
+  return /^gemini-(?:1\.0|1\.5)(?:-|$)|^gemini-pro$/i.test(model.trim());
 }
 
-// 2. Gemini Provider (@google/genai SDK - SECOND in default chain)
+// 2. Gemini Provider (@google/genai SDK - SECOND in default chain; works on Free & Paid API keys)
 export class GeminiProvider implements LLMProvider {
   readonly name = 'gemini' as const;
   readonly supports = { tools: true, vision: true };
@@ -571,7 +679,8 @@ export class GeminiProvider implements LLMProvider {
     return 'gemini-2.5-flash';
   }
 
-  async chatStream(
+  private async runStreamWithModel(
+    model: string,
     req: NormalizedChatRequest,
     opts: {
       signal?: AbortSignal;
@@ -580,19 +689,16 @@ export class GeminiProvider implements LLMProvider {
       totalTimeoutMs?: number;
     }
   ): Promise<{ fullText: string; modelUsed: string; ttftMs: number; totalMs: number }> {
-    if (!this.ai) throw new Error('Gemini API key is not configured');
-    const model = this.getModelName(req.modelType);
     const start = Date.now();
     let ttftMs = 0;
     let firstTokenReceived = false;
-
     const { systemInstruction, contents } = convertMessagesToGemini(req.messages);
 
     let ttftTimer: ReturnType<typeof setTimeout> | undefined;
     let totalTimer: ReturnType<typeof setTimeout> | undefined;
 
     try {
-      const streamPromise = this.ai.models.generateContentStream({
+      const streamPromise = this.ai!.models.generateContentStream({
         model,
         contents,
         config: {
@@ -641,13 +747,36 @@ export class GeminiProvider implements LLMProvider {
       const totalMs = Date.now() - start;
       this.breaker.recordSuccess(totalMs);
       return { fullText, modelUsed: `gemini:${model}`, ttftMs: ttftMs || totalMs, totalMs };
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      this.breaker.recordFailure(errMsg);
-      throw err;
     } finally {
       if (ttftTimer) clearTimeout(ttftTimer);
       if (totalTimer) clearTimeout(totalTimer);
+    }
+  }
+
+  async chatStream(
+    req: NormalizedChatRequest,
+    opts: {
+      signal?: AbortSignal;
+      onDelta: (token: string) => void;
+      firstTokenTimeoutMs?: number;
+      totalTimeoutMs?: number;
+    }
+  ): Promise<{ fullText: string; modelUsed: string; ttftMs: number; totalMs: number }> {
+    if (!this.ai) throw new Error('Gemini API key is not configured');
+    const primaryModel = this.getModelName(req.modelType);
+    try {
+      return await this.runStreamWithModel(primaryModel, req, opts);
+    } catch (err) {
+      if (isRateLimitOrPayloadError(err) && primaryModel !== 'gemini-2.5-flash-lite' && !opts.signal?.aborted) {
+        try {
+          return await this.runStreamWithModel('gemini-2.5-flash-lite', req, opts);
+        } catch {
+          // fall through to breaker failure + next provider
+        }
+      }
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.breaker.recordFailure(errMsg);
+      throw err;
     }
   }
 
@@ -750,7 +879,8 @@ export class GroqProvider implements LLMProvider {
     return process.env.GROQ_MODEL_FAST || 'llama-3.3-70b-versatile';
   }
 
-  async chatStream(
+  private async runGroqStreamWithModel(
+    model: string,
     req: NormalizedChatRequest,
     opts: {
       signal?: AbortSignal;
@@ -759,16 +889,19 @@ export class GroqProvider implements LLMProvider {
       totalTimeoutMs?: number;
     }
   ): Promise<{ fullText: string; modelUsed: string; ttftMs: number; totalMs: number }> {
-    if (!this.client) throw new Error('Groq API key is not configured');
-    const model = this.getModelName(req.modelType);
     const start = Date.now();
     let ttftMs = 0;
     let firstTokenReceived = false;
 
     const controller = new AbortController();
-    const abortCombined = () => controller.abort();
+    const abortCombined = () =>
+      controller.abort(opts.signal?.reason || new Error('PARENT_SIGNAL_ABORTED'));
     if (opts.signal) {
-      opts.signal.addEventListener('abort', abortCombined);
+      if (opts.signal.aborted) {
+        abortCombined();
+      } else {
+        opts.signal.addEventListener('abort', abortCombined);
+      }
     }
 
     const ttftTimeout = setTimeout(() => {
@@ -782,7 +915,7 @@ export class GroqProvider implements LLMProvider {
     }, opts.totalTimeoutMs || 45000);
 
     try {
-      const stream = await this.client.chat.completions.create(
+      const stream = await this.client!.chat.completions.create(
         {
           model,
           messages: req.messages as unknown as OpenAI.Chat.Completions.ChatCompletionMessageParam[],
@@ -814,16 +947,46 @@ export class GroqProvider implements LLMProvider {
       const totalMs = Date.now() - start;
       this.breaker.recordSuccess(totalMs);
       return { fullText, modelUsed: `groq:${model}`, ttftMs: ttftMs || totalMs, totalMs };
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      this.breaker.recordFailure(errMsg);
-      throw err;
     } finally {
       clearTimeout(ttftTimeout);
       clearTimeout(totalTimeout);
       if (opts.signal) {
         opts.signal.removeEventListener('abort', abortCombined);
       }
+    }
+  }
+
+  async chatStream(
+    req: NormalizedChatRequest,
+    opts: {
+      signal?: AbortSignal;
+      onDelta: (token: string) => void;
+      firstTokenTimeoutMs?: number;
+      totalTimeoutMs?: number;
+    }
+  ): Promise<{ fullText: string; modelUsed: string; ttftMs: number; totalMs: number }> {
+    if (!this.client) throw new Error('Groq API key is not configured');
+    const primaryModel = this.getModelName(req.modelType);
+    try {
+      return await this.runGroqStreamWithModel(primaryModel, req, opts);
+    } catch (err) {
+      if (isRateLimitOrPayloadError(err) && primaryModel !== 'llama-3.1-8b-instant' && !opts.signal?.aborted) {
+        try {
+          const compactMessages = req.messages.length > 6
+            ? [req.messages[0]!, ...req.messages.slice(-4)]
+            : req.messages;
+          return await this.runGroqStreamWithModel(
+            'llama-3.1-8b-instant',
+            { ...req, messages: compactMessages, maxTokens: Math.min(req.maxTokens ?? 550, 550) },
+            opts
+          );
+        } catch {
+          // yield to fallback/deterministic engine
+        }
+      }
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.breaker.recordFailure(errMsg);
+      throw err;
     }
   }
 

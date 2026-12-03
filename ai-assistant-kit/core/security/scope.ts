@@ -14,20 +14,51 @@ export interface AccessScope {
   role: AccessScopeRole;
   canonicalRole?: CanonicalScopeRole;
   userId: string;
+  email?: string;
+  displayName?: string;
   organizationId?: string | null;
+  sectorId?: string;
+  sectorName?: string;
+  departmentId?: string;
+  jobScope?: string;
   scopeIds?: string[];
   scopeId?: string;
   ownerId?: string;
+  planTier?: 'free' | 'premium';
+  tenantMissing?: boolean;
   attributes?: Record<string, unknown>;
+}
+
+export type ExternalTokenScopeResolver = (params: {
+  token: string;
+  cfg: { jwtSecret?: string; supabaseUrl?: string; supabaseServiceRoleKey?: string };
+  options?: ScopeResolverOptions;
+}) => Promise<AccessScope | null>;
+
+let registeredExternalTokenScopeResolver: ExternalTokenScopeResolver | null = null;
+
+/**
+ * Registers an external bearer-token verifier (such as Supabase JWT verification)
+ * consulted automatically by `extractAccessScope` when local HMAC verification fails.
+ */
+export function registerExternalTokenScopeResolver(resolver: ExternalTokenScopeResolver | null): void {
+  registeredExternalTokenScopeResolver = resolver;
 }
 
 export interface ScopeJwtPayload {
   sub: string;
   role: AccessScopeRole;
+  email?: string;
+  displayName?: string;
   organizationId?: string | null;
+  sectorId?: string;
+  sectorName?: string;
+  departmentId?: string;
+  jobScope?: string;
   scopeIds?: string[];
   scopeId?: string;
   ownerId?: string;
+  planTier?: 'free' | 'premium';
   aud?: string;
   iat?: number;
   exp?: number;
@@ -135,11 +166,21 @@ export function verifyScopeToken(
       };
     }
     if (canonical === 'ADMIN') {
+      const adminSector = decoded.sectorId ? String(decoded.sectorId) : scopeId || undefined;
+      const adminScopeIds = rawScopeIds.length > 0 ? rawScopeIds : adminSector ? [adminSector] : undefined;
       return {
         role: rawRole,
         canonicalRole: 'ADMIN',
         userId: decoded.sub,
+        ...(decoded.email ? { email: String(decoded.email) } : {}),
+        ...(decoded.displayName ? { displayName: String(decoded.displayName) } : {}),
         organizationId: String(orgId),
+        ...(adminSector ? { sectorId: adminSector, scopeId: adminSector } : {}),
+        ...(decoded.sectorName ? { sectorName: String(decoded.sectorName) } : {}),
+        ...(decoded.departmentId ? { departmentId: String(decoded.departmentId) } : {}),
+        ...(decoded.jobScope ? { jobScope: String(decoded.jobScope) } : {}),
+        ...(adminScopeIds ? { scopeIds: adminScopeIds } : {}),
+        ...(decoded.planTier ? { planTier: decoded.planTier } : {}),
       };
     }
     if (canonical === 'SCOPED_MANAGER') {
@@ -175,8 +216,10 @@ export interface ScopeRequestLike {
     role: string;
     rawToken?: string;
     organizationId?: string;
+    sectorId?: string;
     scopeIds?: string[];
     ownerId?: string;
+    displayName?: string;
   };
 }
 
@@ -186,7 +229,7 @@ export interface ScopeRequestLike {
  */
 export async function extractAccessScope(
   req: ScopeRequestLike,
-  cfg: { jwtSecret?: string },
+  cfg: { jwtSecret?: string; supabaseUrl?: string; supabaseServiceRoleKey?: string },
   options?: ScopeResolverOptions
 ): Promise<AccessScope> {
   const authHeader = String(req.headers.authorization || '');
@@ -196,6 +239,11 @@ export async function extractAccessScope(
   if (token) {
     const verified = verifyScopeToken(token, resolveSigningSecret(cfg.jwtSecret), options);
     if (verified) return verified;
+
+    if (registeredExternalTokenScopeResolver && !token.startsWith('demo:')) {
+      const externalVerified = await registeredExternalTokenScopeResolver({ token, cfg, options });
+      if (externalVerified) return externalVerified;
+    }
 
     if (token.startsWith('demo:')) {
       const parts = token.split(':');
@@ -213,7 +261,13 @@ export async function extractAccessScope(
         return { role: r || 'SUPER_ADMIN', canonicalRole: 'SUPER_ADMIN', userId: uId, organizationId: null };
       }
       if (canonical === 'ADMIN') {
-        return { role: r || 'ADMIN', canonicalRole: 'ADMIN', userId: uId, organizationId: orgId };
+        return {
+          role: r || 'ADMIN',
+          canonicalRole: 'ADMIN',
+          userId: uId,
+          organizationId: orgId,
+          ...(scId ? { sectorId: scId, scopeId: scId, scopeIds: [scId] } : {}),
+        };
       }
       if (canonical === 'SCOPED_MANAGER') {
         return {
@@ -248,7 +302,17 @@ export async function extractAccessScope(
       return { role: r, canonicalRole: 'SUPER_ADMIN', userId: req.authUser.userId, organizationId: null };
     }
     if (canonical === 'ADMIN') {
-      return { role: r, canonicalRole: 'ADMIN', userId: req.authUser.userId, organizationId: orgId };
+      const scIds = req.authUser.scopeIds || (req.authUser.sectorId ? [req.authUser.sectorId] : []);
+      const sector = req.authUser.sectorId || scIds[0];
+      return {
+        role: r,
+        canonicalRole: 'ADMIN',
+        userId: req.authUser.userId,
+        organizationId: orgId,
+        ...(req.authUser.displayName ? { displayName: req.authUser.displayName } : {}),
+        ...(sector ? { sectorId: sector, scopeId: sector } : {}),
+        ...(scIds.length > 0 ? { scopeIds: scIds } : {}),
+      };
     }
     if (canonical === 'SCOPED_MANAGER') {
       const scIds = req.authUser.scopeIds || (options?.defaultScopeId ? [options.defaultScopeId] : []);
@@ -357,9 +421,16 @@ export function isAllowedOrganization(scope: AccessScope, orgId: string): boolea
 export function isAllowedScope(scope: AccessScope, targetScopeId: string, orgId?: string): boolean {
   const canonical = scope.canonicalRole || resolveCanonicalRole(scope.role);
   if (canonical === 'PUBLIC') return false;
+  if (canonical === 'SUPER_ADMIN') return true;
+  if (scope.tenantMissing) return false;
   if (orgId && !isAllowedOrganization(scope, orgId)) return false;
-  if (canonical === 'SUPER_ADMIN' || canonical === 'ADMIN') return true;
   const norm = targetScopeId.toLowerCase().trim();
+  if (canonical === 'ADMIN') {
+    const adminSectors = getAdminAssignedSectors(scope);
+    if (adminSectors.length === 0) return true;
+    if (!norm) return false;
+    return adminSectors.some((s) => s.toLowerCase().trim() === norm);
+  }
   if (canonical === 'SCOPED_MANAGER') {
     return (scope.scopeIds || []).some((s) => s.toLowerCase().trim() === norm);
   }
@@ -377,8 +448,16 @@ export function isAllowedOwner(
 ): boolean {
   const canonical = scope.canonicalRole || resolveCanonicalRole(scope.role);
   if (canonical === 'PUBLIC') return false;
+  if (canonical === 'SUPER_ADMIN') return true;
+  if (scope.tenantMissing) return false;
   if (orgId && !isAllowedOrganization(scope, orgId)) return false;
-  if (canonical === 'SUPER_ADMIN' || canonical === 'ADMIN') return true;
+  if (canonical === 'ADMIN') {
+    const adminSectors = getAdminAssignedSectors(scope);
+    if (adminSectors.length === 0) return true;
+    if (!recordScopeId) return false;
+    const norm = recordScopeId.toLowerCase().trim();
+    return adminSectors.some((s) => s.toLowerCase().trim() === norm);
+  }
   if (canonical === 'SCOPED_MANAGER') {
     if (!recordScopeId) return false;
     const norm = recordScopeId.toLowerCase().trim();
@@ -388,4 +467,69 @@ export function isAllowedOwner(
     return (scope.ownerId || scope.userId || '').toLowerCase().trim() === targetOwnerId.toLowerCase().trim();
   }
   return false;
+}
+
+/** Collects assigned sector/department/scope identifiers for an ADMIN or SCOPED_MANAGER. */
+export function getAdminAssignedSectors(scope: AccessScope): string[] {
+  const raw = [
+    ...(scope.scopeIds || []),
+    ...(scope.sectorId ? [scope.sectorId] : []),
+    ...(scope.scopeId ? [scope.scopeId] : []),
+    ...(scope.departmentId ? [scope.departmentId] : []),
+  ];
+  return Array.from(new Set(raw.map((s) => String(s || '').trim()).filter(Boolean)));
+}
+
+export interface EffectiveTenantFilters {
+  canonical: CanonicalScopeRole;
+  unrestricted: boolean;
+  denyAll: boolean;
+  orgId?: string;
+  sectorIds: string[];
+  ownerIds: string[];
+}
+
+/**
+ * Computes canonical multi-tenant query bounds from a verified `AccessScope`.
+ * Shared across `adapterQueryEngine` and `scopedDbExecutor` for Default-Deny parity.
+ */
+export function getEffectiveTenantFilters(scope: AccessScope): EffectiveTenantFilters {
+  const canonical = scope.canonicalRole || resolveCanonicalRole(scope.role);
+  if (canonical === 'PUBLIC') {
+    return { canonical, unrestricted: false, denyAll: true, sectorIds: [], ownerIds: [] };
+  }
+  if (canonical === 'SUPER_ADMIN') {
+    return { canonical, unrestricted: true, denyAll: false, sectorIds: [], ownerIds: [] };
+  }
+  if (scope.tenantMissing) {
+    return { canonical, unrestricted: false, denyAll: true, sectorIds: [], ownerIds: [] };
+  }
+
+  const sectorIds = getAdminAssignedSectors(scope);
+  const orgId = scope.organizationId ? String(scope.organizationId).trim() : undefined;
+
+  if (canonical === 'ADMIN') {
+    const denyAll = !orgId && sectorIds.length === 0;
+    return { canonical, unrestricted: false, denyAll, orgId, sectorIds, ownerIds: [] };
+  }
+  if (canonical === 'SCOPED_MANAGER') {
+    const denyAll = sectorIds.length === 0 && !orgId;
+    return { canonical, unrestricted: false, denyAll, orgId, sectorIds, ownerIds: [] };
+  }
+
+  const ownerIds = Array.from(
+    new Set(
+      [scope.ownerId, scope.userId, scope.email]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+    )
+  );
+  return {
+    canonical,
+    unrestricted: false,
+    denyAll: ownerIds.length === 0,
+    orgId,
+    sectorIds,
+    ownerIds,
+  };
 }

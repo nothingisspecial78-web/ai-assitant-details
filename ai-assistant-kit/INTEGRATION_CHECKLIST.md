@@ -31,7 +31,7 @@ Follow these steps in strict chronological order.
   - `assistant_conversations` & `assistant_messages`
   - `assistant_user_profile` & `assistant_chip_usage`
   - `assistant_audit_logs` & `assistant_action_logs`
-  - `assistant_chunks` (pgvector 1536 cosine index)
+  - `assistant_chunks` (pgvector 1536 cosine index + `match_assistant_chunks_scoped` RPC)
 - [ ] Execute `ai-assistant-kit/db/rules/security_policies.sql` to activate Row Level Security (RLS) policies.
 - [ ] Execute `ai-assistant-kit/db/migrations/001_billing_credits.sql` to provision organization credits and subscriptions tables.
 
@@ -58,8 +58,11 @@ Follow these steps in strict chronological order.
 
 ---
 
-### Step 5: Fill the Adapter Contract
+### Step 5: Scan Host App Features & Fill the Adapter Contract
+- [ ] Run the codebase feature scanner to catalog all routes, buttons, tables, and roles:
+  `node --experimental-strip-types ./ai-assistant-kit/scanner/codebaseFeatureScanner.ts --root . --out ./ai-assistant-kit/adapter/feature-map.generated.json`
 - [ ] Copy `ai-assistant-kit/adapter/app.config.TEMPLATE.ts` to `ai-assistant-kit/adapter/app.config.ts`.
+- [ ] Pass `featureMap` from `./feature-map.generated.json` and configure `supabase` (`autoIntrospect: true`, `profileTable`, `sectorColumns`, `ownerColumns`).
 - [ ] **Key 1 (app)**: Specify `name`, `shortDescription`, `logo`, language defaults, and theme tokens (colors, radii, fonts).
 - [ ] **Key 2 (auth)**: Implement `extractSession(req)` to resolve verified user ID, role, and organization ID from cookies/JWT.
 - [ ] **Key 3 (roles)**: Define your application's role hierarchy with levels and scope boundaries.
@@ -133,4 +136,6 @@ Follow these steps in strict chronological order.
 - [ ] **Import**: Upload an XLSX/CSV file; verify two-stage preview modal, confirmation gating, and duplicate detection.
 - [ ] **Guide Mode**: Trigger guide flow; verify 3D avatar walks across real screens, highlights elements, and closes eyes on password fields.
 - [ ] **Credits & Upgrade**: Verify free 100 credits decrement atomically; verify upgrade flow in Razorpay test mode.
-- [ ] **Provider Fallback**: Temporarily disconnect OpenRouter key; verify seamless fallback to Gemini and Groq.
+- [ ] **Provider Fallback (Free & Paid)**: Verify OpenRouter/Gemini/Groq fallback works under both Free-Tier (`402`/`429` -> `:free`/lighter fallback) and Paid API keys.
+- [ ] **Multi-Tenant Isolation & Super Admin Analytics**: Verify Super Admin sees Free vs. Premium & all sectors/admins, while Sector Admin A is denied Sector B rows on identical UI routes, and Normal Users only see own data.
+- [ ] **Contextual Tags & Guide Accuracy**: Confirm `"Guide me to download report"` navigates directly without `"signal is aborted without reason"` or unrelated `/admin/bugs` options, and follow-up tags reflect the active query and role.

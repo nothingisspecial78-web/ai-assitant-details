@@ -247,6 +247,8 @@ export type ImportPreviewResult = z.infer<typeof ImportPreviewResultSchema>;
 // RAG & Retrieval Types
 // ==============================================================================
 
+export type ChunkVisibility = 'all' | 'public' | 'user' | 'manager' | 'admin' | 'super_admin';
+
 export interface DocumentChunk {
   id: string;
   appId: string;
@@ -255,7 +257,7 @@ export interface DocumentChunk {
   chunkIndex: number;
   content: string;
   tokenCount: number;
-  visibility?: 'all' | 'manager' | 'admin';
+  visibility?: ChunkVisibility;
   metadata?: Record<string, unknown>;
 }
 

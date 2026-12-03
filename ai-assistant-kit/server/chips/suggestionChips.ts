@@ -1,7 +1,13 @@
-import type { AssistantEntityConfig, PageActionConfig, PageDefinitionConfig } from '../../core/index.ts';
+import type {
+  AssistantEntityConfig,
+  PageActionConfig,
+  PageDefinitionConfig,
+  RetrievedChunk,
+} from '../../core/index.ts';
 import type { UserRecentActivity } from '../../core/engine/datasetState.ts';
-import type { AccessScope } from '../../core/security/scope.ts';
+import { resolveCanonicalRole, type AccessScope } from '../../core/security/scope.ts';
 import { getRegisteredEntityConfig, getRegisteredKitAdapter } from '../auth.ts';
+import type { DeterministicDbResolution } from '../db/deterministicQueryResolver.ts';
 
 export type SuggestionChipSlot = 'personal' | 'page' | 'general';
 
@@ -35,6 +41,7 @@ export interface SuggestionChipsOptions {
   chipUsageMap?: Map<string, { shownCount: number; clickCount: number; lastClickedAt?: string }>;
   rotationSeed?: number;
   bypassCache?: boolean;
+  recentTopic?: string;
 }
 
 export interface SuggestionChipsResponse {
@@ -88,16 +95,18 @@ function derivePageTitle(pathname: string): string {
 function roleMatches(allowedRoles: string[] | undefined, userRole: string): boolean {
   if (!allowedRoles || allowedRoles.length === 0) return true;
   const normUser = userRole.trim().toUpperCase();
+  const userCanonical = resolveCanonicalRole(normUser);
   return allowedRoles.some((r) => {
     const up = r.trim().toUpperCase();
-    return up === 'ALL' || up === '*' || up === normUser;
+    if (up === 'ALL' || up === '*' || up === normUser) return true;
+    return resolveCanonicalRole(up) === userCanonical;
   });
 }
 
 export function getSuggestionChips(
   user: SuggestionChipUser,
   currentPage: SuggestionChipPageInput,
-  _recentActivity?: UserRecentActivity,
+  recentActivity?: UserRecentActivity,
   opts: SuggestionChipsOptions = {}
 ): SuggestionChipsResponse {
   const appId = opts.appId || 'default-app';
@@ -162,8 +171,44 @@ export function getSuggestionChips(
     });
   };
 
-  // 1. Page-specific actions from adapter/entityConfig
-  const pageActions: PageActionConfig[] = matchedPage?.actions || [];
+  const canonical = user.scope?.canonicalRole || resolveCanonicalRole(user.role);
+  const sectorLabel = user.scope?.sectorName || user.scope?.sectorId;
+  const entityLabel = adapter?.entities?.[0]?.pluralLabel || 'records';
+
+  // 1. Live activity-driven personal slot (unexported dataset or abandoned form recovery)
+  if (recentActivity?.lastDataset && !recentActivity.lastDataset.exported && canonical !== 'PUBLIC') {
+    pushChip({
+      id: 'ctx-export-last',
+      label: `Export ${recentActivity.lastDataset.title}`,
+      prompt: `Export ${recentActivity.lastDataset.title} to Excel`,
+      slot: 'personal',
+      priority: 90,
+    });
+  }
+
+  // 2. Scanned codebase feature actions matching the active pathname
+  const matchingFeature = (adapter?.featureMap || []).find(
+    (f) => f.route && matchRoutePattern(f.route, rawPath)
+  );
+  if (matchingFeature && roleMatches(matchingFeature.who, user.role)) {
+    pushChip({
+      id: `feat-${matchingFeature.id}-guide`,
+      label: `How to use ${matchingFeature.title}`,
+      prompt: `Explain what ${matchingFeature.title} does, where options are, and alternative methods`,
+      slot: 'page',
+      priority: 75,
+    });
+  }
+
+  // 3. Page-specific actions from adapter/entityConfig (ranked by user click affinity)
+  const pageActions: PageActionConfig[] = [...(matchedPage?.actions || [])];
+  if (opts.chipUsageMap) {
+    pageActions.sort((a, b) => {
+      const ca = opts.chipUsageMap?.get(a.id)?.clickCount || 0;
+      const cb = opts.chipUsageMap?.get(b.id)?.clickCount || 0;
+      return cb - ca || (b.priority ?? 50) - (a.priority ?? 50);
+    });
+  }
   for (const act of pageActions) {
     if (roleMatches(act.roles, user.role)) {
       const label = lang === 'ml' && act.labelMl ? act.labelMl : act.label;
@@ -177,7 +222,7 @@ export function getSuggestionChips(
     }
   }
 
-  // 2. General chips from adapter/entityConfig
+  // 4. General chips from adapter/entityConfig
   for (const act of config?.generalChips || []) {
     if (roleMatches(act.roles, user.role)) {
       const label = lang === 'ml' && act.labelMl ? act.labelMl : act.label;
@@ -191,24 +236,41 @@ export function getSuggestionChips(
     }
   }
 
-  // 3. Generic app-agnostic fallback chips so every page always displays up to 3 useful chips
+  // 5. Role-personalized context fallback chips (never generic one-size-fits-all)
   const appName = adapter?.app?.name || config?.appName || 'this app';
-  const entityLabel = adapter?.entities?.[0]?.pluralLabel || 'records';
 
-  const genericDefaults: Array<{ id: string; label: string; prompt: string }> =
-    String(user.role).toUpperCase() === 'PUBLIC'
-      ? [
-          { id: 'chip-login-guide', label: 'Guide me to log in', prompt: 'Guide me to log in' },
-          { id: 'chip-features', label: `What can you do?`, prompt: `What can this AI Assistant help with in ${appName}?` },
-          { id: 'chip-help', label: 'How do I get started?', prompt: `How do I get started with ${appName}?` },
-        ]
-      : [
-          { id: 'chip-query', label: `Show recent ${entityLabel}`, prompt: `List recent ${entityLabel}` },
-          { id: 'chip-export', label: `Export ${entityLabel} as Excel`, prompt: `Export ${entityLabel} as Excel` },
-          { id: 'chip-guide', label: 'Guide me on this page', prompt: `Guide me on how to use ${pageTitle}` },
-        ];
+  let roleDefaults: Array<{ id: string; label: string; prompt: string }>;
+  if (canonical === 'PUBLIC') {
+    roleDefaults = [
+      { id: 'chip-login-guide', label: 'Guide me to log in', prompt: 'Guide me to log in' },
+      { id: 'chip-features', label: `What can ${appName} do?`, prompt: `What are all features in ${appName} and where are they located?` },
+      { id: 'chip-help', label: 'How do I get started?', prompt: `How do I get started with ${appName}?` },
+    ];
+  } else if (canonical === 'SUPER_ADMIN') {
+    roleDefaults = [
+      { id: 'chip-sa-plans', label: 'Free vs Premium breakdown', prompt: 'How many Free vs Premium users and organizations exist?' },
+      { id: 'chip-sa-admins', label: 'All admins by sector', prompt: 'List all admins, sectors, and total users' },
+      { id: 'chip-sa-guide', label: `Guide on ${pageTitle}`, prompt: `Guide me on how to use ${pageTitle}` },
+    ];
+  } else if (canonical === 'ADMIN' || canonical === 'SCOPED_MANAGER') {
+    roleDefaults = [
+      {
+        id: 'chip-adm-summary',
+        label: sectorLabel ? `${sectorLabel} summary` : `Show ${entityLabel}`,
+        prompt: `List recent ${entityLabel}${sectorLabel ? ` for ${sectorLabel}` : ''}`,
+      },
+      { id: 'chip-adm-export', label: `Export ${pageTitle} report`, prompt: `Export ${entityLabel} as Excel` },
+      { id: 'chip-adm-guide', label: `Guide me on ${pageTitle}`, prompt: `Guide me on how to use ${pageTitle}` },
+    ];
+  } else {
+    roleDefaults = [
+      { id: 'chip-usr-own', label: 'My account summary', prompt: 'Show my account summary and details' },
+      { id: 'chip-usr-features', label: `Where are my tools?`, prompt: `What features can I use on ${pageTitle} and are there alternative ways?` },
+      { id: 'chip-usr-guide', label: `Guide me on ${pageTitle}`, prompt: `Guide me on how to use ${pageTitle}` },
+    ];
+  }
 
-  for (const def of genericDefaults) {
+  for (const def of roleDefaults) {
     pushChip({
       ...def,
       slot: 'general',
@@ -228,4 +290,79 @@ export function getSuggestionChips(
   });
 
   return response;
+}
+
+/**
+ * Generates up to 3 conversation-aware, strictly role-scoped follow-up chips
+ * attached directly to each assistant answer (`follow_up_chips` SSE event).
+ */
+export function buildContextualFollowUpChips(params: {
+  question: string;
+  scope: AccessScope;
+  appId: string;
+  pathname?: string;
+  dbResolution?: DeterministicDbResolution;
+  retrievedChunks?: RetrievedChunk[];
+  recentActivity?: UserRecentActivity;
+  lang?: 'en' | 'ml';
+}): Array<{ id: string; label: string; prompt: string }> {
+  const { question, scope, appId, pathname, dbResolution, retrievedChunks = [], recentActivity, lang } = params;
+  const out: Array<{ id: string; label: string; prompt: string }> = [];
+  const seen = new Set<string>();
+  const add = (chip: { id: string; label: string; prompt: string }) => {
+    if (out.length >= 3) return;
+    const norm = chip.prompt.trim().toLowerCase();
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    out.push({
+      id: chip.id,
+      label: clampChipWords(chip.label, 8),
+      prompt: chip.prompt,
+    });
+  };
+
+  // 1. Direct DB query follow-ups (e.g., "Who is 1027" -> export 1027 / activity for 1027)
+  if (dbResolution?.handled && dbResolution.followUpHints) {
+    for (const h of dbResolution.followUpHints) {
+      add(h);
+    }
+  }
+
+  // 2. Unexported active dataset recovery
+  if (out.length < 3 && recentActivity?.lastDataset && !recentActivity.lastDataset.exported) {
+    add({
+      id: 'fu-export-dataset',
+      label: `Export ${recentActivity.lastDataset.title}`,
+      prompt: `Export ${recentActivity.lastDataset.title} to Excel`,
+    });
+  }
+
+  // 3. Retrieved RAG feature/page location follow-ups
+  for (const chunk of retrievedChunks.slice(0, 2)) {
+    if (out.length >= 3) break;
+    if (chunk.source.startsWith('page:') || chunk.source.startsWith('feature:')) {
+      const route = chunk.source.replace(/^(?:page|feature):/, '');
+      const headingClean = chunk.heading.split('>')[0]?.replace(/^(?:Feature Page|App Feature):\s*/i, '').trim() || route;
+      add({
+        id: `fu-guide-${route.replace(/[^a-z0-9]/gi, '-')}`,
+        label: `Walk me through ${headingClean}`,
+        prompt: `Guide me to use ${headingClean}`,
+      });
+    }
+  }
+
+  // 4. Contextual fallback using current route & verified role (never unrelated static promos)
+  if (out.length < 3) {
+    const pageFallback = getSuggestionChips(
+      { userId: scope.userId, role: String(scope.role || 'PUBLIC'), scope },
+      { pathname: pathname || '/' },
+      recentActivity,
+      { appId, lang, recentTopic: question, bypassCache: true }
+    );
+    for (const c of pageFallback.chips) {
+      add({ id: c.id, label: c.label, prompt: c.prompt });
+    }
+  }
+
+  return out.slice(0, 3);
 }

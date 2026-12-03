@@ -7,13 +7,16 @@ import {
   type SheetTemplate,
 } from '../core/index.ts';
 import { toAssistantEntityConfig, type AssistantKitAdapter } from '../adapter/contract.ts';
-import { verifyScopeToken } from '../core/security/scope.ts';
+import { registerExternalTokenScopeResolver, verifyScopeToken } from '../core/security/scope.ts';
+import { resolveSupabaseJwtScope } from './middleware/supabaseScopeResolver.ts';
 import type { ServerConfig } from './config.ts';
 
 export interface AuthenticatedUser {
   userId: string;
   role: string;
   organizationId?: string;
+  sectorId?: string;
+  scopeIds?: string[];
   name?: string;
   rawToken: string;
 }
@@ -163,6 +166,16 @@ export function buildProfileFromConfig(appId?: string): AppProfile {
  * Never rejects unauthenticated traffic when an adapter or public context allows PUBLIC role.
  */
 export function createAuthMiddleware(cfg: ServerConfig, primaryAppId?: string) {
+  registerExternalTokenScopeResolver(async ({ token, cfg: tokenCfg }) => {
+    const activeAdapter = getRegisteredKitAdapter(primaryAppId);
+    return resolveSupabaseJwtScope({
+      token,
+      supabaseUrl: tokenCfg.supabaseUrl || cfg.supabaseUrl,
+      supabaseServiceRoleKey: tokenCfg.supabaseServiceRoleKey || cfg.supabaseServiceRoleKey,
+      adapter: activeAdapter,
+    });
+  });
+
   return async (req: AuthedRequest, _res: Response, next: NextFunction) => {
     const requestedAppId =
       (req.body && typeof req.body.appId === 'string' && req.body.appId.trim()) ||
@@ -185,10 +198,35 @@ export function createAuthMiddleware(cfg: ServerConfig, primaryAppId?: string) {
           userId: verified.userId,
           role: verified.role,
           organizationId: verified.organizationId || undefined,
+          sectorId: verified.sectorId,
+          scopeIds: verified.scopeIds,
+          name: verified.displayName,
           rawToken,
         };
         next();
         return;
+      }
+
+      if (!rawToken.startsWith('demo:') && cfg.supabaseUrl && cfg.supabaseServiceRoleKey) {
+        const supabaseVerified = await resolveSupabaseJwtScope({
+          token: rawToken,
+          supabaseUrl: cfg.supabaseUrl,
+          supabaseServiceRoleKey: cfg.supabaseServiceRoleKey,
+          adapter,
+        });
+        if (supabaseVerified) {
+          req.authUser = {
+            userId: supabaseVerified.userId,
+            role: supabaseVerified.role,
+            organizationId: supabaseVerified.organizationId || undefined,
+            sectorId: supabaseVerified.sectorId,
+            scopeIds: supabaseVerified.scopeIds,
+            name: supabaseVerified.displayName,
+            rawToken,
+          };
+          next();
+          return;
+        }
       }
 
       if (rawToken.startsWith('demo:')) {

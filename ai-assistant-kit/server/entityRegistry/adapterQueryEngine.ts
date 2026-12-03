@@ -19,12 +19,19 @@ export function scopeToSessionContext(
   scope: AccessScope,
   appState?: Record<string, unknown>
 ): AdapterSessionContext {
+  const effectiveSector = scope.sectorId || scope.scopeId || scope.departmentId;
+  const effectiveSectors =
+    scope.scopeIds && scope.scopeIds.length > 0
+      ? scope.scopeIds
+      : effectiveSector
+        ? [effectiveSector]
+        : undefined;
   return {
     userId: scope.userId,
     role: String(scope.role || 'PUBLIC'),
     organizationId: scope.organizationId ?? undefined,
-    sectorId: scope.scopeId,
-    assignedSectors: scope.scopeIds,
+    sectorId: effectiveSector,
+    assignedSectors: effectiveSectors,
     ownerId: scope.ownerId,
     appState,
   };
@@ -62,8 +69,16 @@ export function isRecordPermittedByEntityScope(
   if (vis === 'none') return false;
 
   if (vis === 'org') {
-    if (!entity.orgField || !ctx.organizationId) return true;
-    return String(record[entity.orgField] || '') === String(ctx.organizationId);
+    if (entity.orgField) {
+      if (!ctx.organizationId) return false;
+      if (String(record[entity.orgField] || '') !== String(ctx.organizationId)) return false;
+    }
+    const adminSectors = ctx.assignedSectors || (ctx.sectorId ? [ctx.sectorId] : []);
+    if (adminSectors.length > 0 && entity.sectorField) {
+      const recSector = String(record[entity.sectorField] || '').trim();
+      return adminSectors.some((s) => s.trim().toLowerCase() === recSector.toLowerCase());
+    }
+    return true;
   }
 
   if (vis === 'sector') {

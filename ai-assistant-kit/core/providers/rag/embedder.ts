@@ -136,13 +136,15 @@ export function createEmbedder(
   const embeddingCache = new Map<string, { vector: number[]; timestamp: number }>();
   const MAX_CACHE_SIZE = 500;
   const CACHE_TTL_MS = 10 * 60 * 1000;
+  // Cool down remote paid embedding calls on $0 free OpenRouter keys after 402/403
+  let openRouterEmbedDisabledUntilMs = 0;
 
   return {
     mode: hasRemoteKey ? 'remote' : 'local',
 
     async embed(texts: string[]): Promise<number[][]> {
       if (texts.length === 0) return [];
-      if (openRouterClient) {
+      if (openRouterClient && Date.now() >= openRouterEmbedDisabledUntilMs) {
         try {
           const response = await openRouterClient.embeddings.create({
             model: cfg.modelEmbedding,
@@ -150,6 +152,11 @@ export function createEmbedder(
           });
           return response.data.map((item) => item.embedding);
         } catch (err) {
+          const status = Number((err as { status?: number })?.status || 0);
+          const msg = err instanceof Error ? err.message : String(err);
+          if (status === 402 || status === 403 || status === 404 || /credit|402|not found/i.test(msg)) {
+            openRouterEmbedDisabledUntilMs = Date.now() + 15 * 60 * 1000;
+          }
           logger.warn({ err }, 'OpenRouter embedding failed; trying next embedding provider');
         }
       }

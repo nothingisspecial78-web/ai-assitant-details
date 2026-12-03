@@ -101,3 +101,49 @@ CREATE INDEX IF NOT EXISTS idx_assistant_chunks_embedding
 ON assistant_chunks 
 USING hnsw (embedding vector_cosine_ops)
 WITH (m = 16, ef_construction = 64);
+
+CREATE INDEX IF NOT EXISTS idx_assistant_chunks_app_vis
+ON assistant_chunks (app_id, visibility);
+
+-- Hybrid-ready scoped similarity search RPC used by SupabaseVectorStore
+CREATE OR REPLACE FUNCTION match_assistant_chunks_scoped(
+  query_embedding vector(1536),
+  filter_app_id TEXT,
+  allowed_visibilities TEXT[] DEFAULT ARRAY['all'],
+  match_count INTEGER DEFAULT 8,
+  min_similarity DOUBLE PRECISION DEFAULT 0.1
+)
+RETURNS TABLE (
+  id TEXT,
+  app_id TEXT,
+  source TEXT,
+  heading TEXT,
+  chunk_index INTEGER,
+  content TEXT,
+  token_count INTEGER,
+  visibility TEXT,
+  metadata JSONB,
+  similarity DOUBLE PRECISION
+)
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT
+    c.id,
+    c.app_id,
+    c.source,
+    c.heading,
+    c.chunk_index,
+    c.content,
+    c.token_count,
+    c.visibility,
+    c.metadata,
+    1 - (c.embedding <=> query_embedding) AS similarity
+  FROM assistant_chunks c
+  WHERE c.app_id = filter_app_id
+    AND (allowed_visibilities IS NULL OR c.visibility = ANY(allowed_visibilities))
+    AND c.embedding IS NOT NULL
+    AND (1 - (c.embedding <=> query_embedding)) >= min_similarity
+  ORDER BY c.embedding <=> query_embedding
+  LIMIT match_count;
+$$;
