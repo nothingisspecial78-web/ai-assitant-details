@@ -55,9 +55,16 @@ Before modifying files or writing `adapter/app.config.ts`, analyze EVERY aspect 
      - AI Providers: `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY` (plus optional `OPENROUTER_FREE_MODEL`)
      - Database: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (required on server for live Supabase introspection, RAG vector storage, credits, and Super Admin analytics), `SUPABASE_ANON_KEY`
      - Security & Billing: `JWT_SECRET`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_TEST_MODE`
-  3. **Supabase SQL Schema Migration (CRITICAL FOR LIVE DB & HYBRID RAG):**
-     - Check whether `db/schema/tables.sql` (including `assistant_chunks` + `match_assistant_chunks_scoped` pgvector RPC), `db/migrations/001_billing_credits.sql`, and `db/rules/security_policies.sql` have already been applied in Supabase.
-     - If you have Supabase MCP / CLI DB access connected and permitted, apply them; **otherwise explicitly tell the user to open their Supabase Dashboard -> SQL Editor and run those 3 SQL files (`db/schema/tables.sql`, `db/migrations/001_billing_credits.sql`, `db/rules/security_policies.sql`) in order** before testing in production.
+  3. **Supabase SQL Schema Integration — MUST SHOW & TELL THE DEVELOPER CLEARLY:**
+     - Locate the 3 repository SQL files:
+       1. `./ai-assistant-kit/db/schema/tables.sql` (creates `assistant_conversations`, `assistant_messages`, `assistant_user_profile`, `assistant_chip_usage`, `assistant_audit_logs`, `assistant_action_logs`, pgvector `assistant_chunks`, and the `match_assistant_chunks_scoped` RAG RPC function)
+       2. `./ai-assistant-kit/db/migrations/001_billing_credits.sql` (creates `organization`, `ai_credit_balance`, `ai_usage_log`, `subscription`, `payment`, `payment_webhook_event`, `billing_audit_log`)
+       3. `./ai-assistant-kit/db/rules/security_policies.sql` (enables Row-Level Security policies per `auth.uid()`)
+     - If you have Supabase MCP or CLI DB access connected in this workspace, apply these 3 SQL files AND **display a confirmation summary of every table/RPC created**.
+     - **If Supabase SQL cannot be run automatically by you, you MUST clearly tell the developer AND show them the exact SQL / file paths to run manually:**
+       - Give them step-by-step instructions: *"Open Supabase Dashboard -> SQL Editor -> New Query -> paste & run (1) `ai-assistant-kit/db/schema/tables.sql`, then (2) `ai-assistant-kit/db/migrations/001_billing_credits.sql`, then (3) `ai-assistant-kit/db/rules/security_policies.sql`."*
+       - Include the copy-paste ready SQL code blocks (or exact file paths/links) in your response so the developer does NOT have to hunt for the SQL files, and ask them to confirm once executed before testing live Supabase persistence.
+     - Also ensure your own host-app tables (`profiles`, `users`, `sectors`, `organizations`, `subscriptions`, etc.) have appropriate columns mapped cleanly in `app.config.ts -> supabase`.
 
 ================================================================================
 PHASE 2 — CONNECT ALL AI ASSISTANT FEATURES TO THIS WEB APP
@@ -96,7 +103,7 @@ After finishing all integration edits, carefully inspect EVERYTHING to ensure ze
    - **Imports, Exports (CSV/XLSX/DOCX/PDF with Malayalam), Voice/Images & Billing/Credits**: All verified cleanly.
 3. Produce a clear final report listing:
    - All updates & modified/created files
-   - Exact Supabase SQL Editor scripts & environment variables status
-   - Free vs. Paid API key setup summary
+   - Exact Supabase SQL Editor instructions + copy-paste SQL blocks/paths (`tables.sql`, `001_billing_credits.sql`, `security_policies.sql`) and confirmation whether they were auto-applied or still need manual SQL Editor execution by the developer
+   - All required environment variables (`OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`, `JWT_SECRET`, `RAZORPAY_*`) + Free vs. Paid API key setup summary
    - Every test suite & role-matrix scenario result (pass/fail + exact scope).
 ```
