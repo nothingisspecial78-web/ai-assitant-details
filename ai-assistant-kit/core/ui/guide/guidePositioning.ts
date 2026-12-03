@@ -355,7 +355,7 @@ export function computeGuideCursorLayout(
           input.floatingHint.y,
           mapFloatingPlacement(input.floatingHint.placement)
         ),
-        priorityBias: 2,
+        priorityBias: 0.5,
       });
     }
 

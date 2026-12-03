@@ -18,6 +18,8 @@ export {
   type EntityDetailsResult,
 } from './entityRegistry.ts';
 export * from './config/index.ts';
+export * from './search/fuzzyMatcher.ts';
+export * from './navigation/pageNavigator.ts';
 export * from './adapters/index.ts';
 export * from './events/index.ts';
 export * from './i18n/index.ts';

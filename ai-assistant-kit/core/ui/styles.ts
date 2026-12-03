@@ -1364,6 +1364,150 @@ export function ensureWidgetStyles(): void {
       gap: 10px;
       box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
     }
+
+    /* cmdk Quick Page Switcher Palette */
+    .aia-cmdk-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483050;
+      background: rgba(15, 23, 42, 0.48);
+      backdrop-filter: blur(4px);
+    }
+    .aia-cmdk-content {
+      position: fixed;
+      top: 16%;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(92vw, 480px);
+      z-index: 2147483051;
+      outline: none;
+    }
+    .aia-cmdk-shell {
+      border-radius: 18px;
+      background: var(--aia-surface, #ffffff);
+      color: var(--aia-text, #0f172a);
+      border: 1px solid var(--aia-border, rgba(15, 23, 42, 0.14));
+      box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28);
+      overflow: hidden;
+      font-family: var(--aia-font-sans, ui-sans-serif, system-ui, sans-serif);
+    }
+    .aia-cmdk-input-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--aia-hairline, rgba(15, 23, 42, 0.08));
+    }
+    .aia-cmdk-search-icon {
+      color: var(--aia-text-muted, #64748b);
+      flex-shrink: 0;
+    }
+    .aia-cmdk-input {
+      flex: 1;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: inherit;
+      font-size: 13.5px;
+      line-height: 1.4;
+    }
+    .aia-cmdk-close {
+      border: none;
+      background: transparent;
+      color: var(--aia-text-muted, #64748b);
+      cursor: pointer;
+      display: inline-flex;
+      padding: 4px;
+      border-radius: 8px;
+    }
+    .aia-cmdk-close:hover {
+      background: var(--aia-inset, #f1f5f9);
+    }
+    .aia-cmdk-list {
+      max-height: 320px;
+      overflow-y: auto;
+      padding: 8px;
+    }
+    .aia-cmdk-empty {
+      padding: 20px 12px;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--aia-text-muted, #64748b);
+    }
+    .aia-cmdk-group [cmdk-group-heading] {
+      padding: 6px 8px 4px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--aia-text-muted, #64748b);
+    }
+    .aia-cmdk-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 12px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .aia-cmdk-item[data-selected='true'],
+    .aia-cmdk-item:hover {
+      background: color-mix(in oklab, var(--aia-primary, #f97316) 10%, var(--aia-inset, #f1f5f9));
+    }
+    .aia-cmdk-item-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+    .aia-cmdk-item-icon {
+      color: var(--aia-primary, #f97316);
+      flex-shrink: 0;
+    }
+    .aia-cmdk-item-text {
+      min-width: 0;
+    }
+    .aia-cmdk-item-title {
+      font-size: 13px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .aia-cmdk-current-badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 9999px;
+      background: color-mix(in oklab, var(--aia-primary, #f97316) 16%, transparent);
+      color: var(--aia-primary, #f97316);
+    }
+    .aia-cmdk-item-meta {
+      font-size: 11px;
+      color: var(--aia-text-muted, #64748b);
+      font-family: var(--aia-font-mono, ui-monospace, monospace);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .aia-cmdk-item-arrow {
+      color: var(--aia-primary, #f97316);
+      flex-shrink: 0;
+    }
+
+    /* Driver.js Stage Overlay Styling (bundled cleanly so host apps require no extra stylesheet) */
+    .driver-overlay {
+      pointer-events: none !important;
+      z-index: 2147482900 !important;
+    }
+    .driver-active .driver-active-element {
+      pointer-events: auto !important;
+    }
+    .aia-driver-hidden-popover {
+      display: none !important;
+    }
   `;
   document.head.appendChild(style);
 }

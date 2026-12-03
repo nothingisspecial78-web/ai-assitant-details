@@ -1,4 +1,4 @@
-import { getAllRegisteredGuides, type GuideDef } from '../../core/index.ts';
+import { fuzzySearchItems, getAllRegisteredGuides, type GuideDef } from '../../core/index.ts';
 import type { AccessScope } from '../../core/security/scope.ts';
 
 export interface GuideSearchResult {
@@ -63,40 +63,8 @@ export class GuideService {
   searchGuides(query: string, scope?: AccessScope | null, limit = 5, appId?: string): GuideSearchResult[] {
     const allowed = this.getGuidesForScope(scope, appId);
     const normalized = normalizeQuery(query);
-    const tokens = normalized.split(' ').filter(Boolean);
-
-    const scored = allowed.map((guide) => {
-      let score = 0;
-      const guideIdLower = guide.guideId.toLowerCase();
-      const titleEn = guide.title.en.toLowerCase();
-      const titleMl = (guide.title.ml || '').toLowerCase();
-      const summaryEn = guide.summary.en.toLowerCase();
-
-      for (const kw of guide.keywords) {
-        const kwLower = kw.toLowerCase();
-        if (normalized === kwLower) score += 20;
-        else if (normalized.includes(kwLower) || kwLower.includes(normalized)) score += 10;
-        else {
-          for (const token of tokens) {
-            if (token.length >= 3 && (kwLower.includes(token) || token.includes(kwLower))) {
-              score += 5;
-            }
-          }
-        }
-      }
-
-      if (titleEn.includes(normalized) || (titleMl && titleMl.includes(normalized))) score += 15;
-      if (summaryEn.includes(normalized)) score += 6;
-      if (guideIdLower.includes(normalized.replace(/\s+/g, '.'))) score += 12;
-
-      return { guide, score };
-    });
-
-    return scored
-      .filter((item) => item.score > 0 || tokens.length === 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit)
-      .map(({ guide }) => ({
+    if (!normalized) {
+      return allowed.slice(0, limit).map((guide) => ({
         guideId: guide.guideId,
         title: guide.title.en,
         summary: guide.summary.en,
@@ -104,6 +72,38 @@ export class GuideService {
         startRoute: guide.startRoute,
         stepCount: guide.steps.length,
       }));
+    }
+
+    const searchable = allowed.map((guide) => ({
+      guide,
+      guideId: guide.guideId,
+      titleEn: guide.title.en,
+      titleMl: guide.title.ml || '',
+      summaryEn: guide.summary.en,
+      keywordsText: guide.keywords.join(' '),
+    }));
+
+    const matches = fuzzySearchItems(normalized, searchable, {
+      keys: [
+        { name: 'titleEn', weight: 0.4 },
+        { name: 'keywordsText', weight: 0.3 },
+        { name: 'titleMl', weight: 0.12 },
+        { name: 'summaryEn', weight: 0.1 },
+        { name: 'guideId', weight: 0.08 },
+      ],
+      threshold: 0.5,
+      limit,
+      useTokenSearch: true,
+    });
+
+    return matches.map(({ item }) => ({
+      guideId: item.guide.guideId,
+      title: item.guide.title.en,
+      summary: item.guide.summary.en,
+      roles: item.guide.roles,
+      startRoute: item.guide.startRoute,
+      stepCount: item.guide.steps.length,
+    }));
   }
 
   recordProgress(record: GuideProgressRecord): void {

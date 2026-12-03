@@ -1,5 +1,11 @@
 import type { z } from 'zod';
-import type { AppProfile, CursorWaypoint, ExportFilePayload, FormRequest } from '../../core/index.ts';
+import type {
+  AppProfile,
+  CursorWaypoint,
+  ExportFilePayload,
+  FormRequest,
+  PageNavigationResolution,
+} from '../../core/index.ts';
 import type { OrgCreditStore } from '../../core/credits/creditStore.ts';
 import type { ActionLogStore } from '../../core/security/confirmation.ts';
 import type { AccessScope } from '../../core/security/scope.ts';
@@ -19,7 +25,8 @@ export interface ToolExecutionContext {
 }
 
 export interface UiActionPayload {
-  action: 'click' | 'refresh' | 'set_value';
+  action: 'click' | 'refresh' | 'set_value' | 'navigate' | 'go_back';
+  route?: string;
   selector?: string;
   fallbackTabSelector?: string;
   value?: string;
@@ -46,6 +53,7 @@ export interface ToolExecutionResult {
   uiAction?: UiActionPayload;
   formRequest?: FormRequest;
   exportFile?: ExportFilePayload;
+  navigation?: PageNavigationResolution;
   followUpChips?: Array<{ id: string; label: string; prompt: string }>;
 }
 

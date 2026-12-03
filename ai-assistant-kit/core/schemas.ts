@@ -351,6 +351,18 @@ export const ExportColumnSchema = z.object({
 });
 export type ExportColumn = z.infer<typeof ExportColumnSchema>;
 
+export const SuggestedPageItemSchema = z.object({
+  id: z.string().min(1).max(160),
+  route: z.string().min(1).max(300),
+  label: z.string().min(1).max(120),
+  description: z.string().max(160).optional(),
+  category: z.string().max(80).optional(),
+  isCurrent: z.boolean().optional(),
+  recommended: z.boolean().optional(),
+});
+
+export type SuggestedPageItem = z.infer<typeof SuggestedPageItemSchema>;
+
 export const ExportFilePayloadSchema = z.object({
   exportId: z.string().min(1),
   title: z.string().min(1),
@@ -408,9 +420,17 @@ export type AssistantSseEvent =
       expiresAt: string;
     }
   | {
+      type: 'suggested_pages';
+      status: 'navigate' | 'ambiguous' | 'already_here' | 'not_found' | 'forbidden' | 'history_back';
+      question?: string;
+      pages: SuggestedPageItem[];
+      postNavTask?: string;
+    }
+  | {
       type: 'ui_action';
       actionId: string;
-      action: 'click' | 'refresh' | 'set_value';
+      action: 'click' | 'refresh' | 'set_value' | 'navigate' | 'go_back';
+      route?: string;
       selector?: string;
       fallbackTabSelector?: string;
       value?: string;

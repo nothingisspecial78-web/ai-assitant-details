@@ -11,6 +11,7 @@ import type {
   PersonalizationSettings,
   RightClickContext,
   SourceCitation,
+  SuggestedPageItem,
 } from '../../index.ts';
 import { buildAssistantApiUrl } from '../utils/apiEndpoint.ts';
 import { parseJsonSafely } from '../utils/safeFetchJson.ts';
@@ -60,6 +61,13 @@ export interface WidgetMessage {
     selectedOptionId?: string;
     selectedLabel?: string;
   };
+  suggestedPages?: {
+    status: 'navigate' | 'ambiguous' | 'already_here' | 'not_found' | 'forbidden' | 'history_back';
+    question?: string;
+    pages: SuggestedPageItem[];
+    selectedRoute?: string;
+    postNavTask?: string;
+  };
 }
 
 type UiActionEventPayload = Extract<AssistantSseEvent, { type: 'ui_action' }>;
@@ -74,6 +82,7 @@ export interface UseChatStreamOptions {
   getAuthToken?: () => string | Promise<string>;
   getAppState?: () => Record<string, unknown>;
   onAppCommand?: (command: string, payload: Record<string, unknown>) => void;
+  onNavigateRoute?: (route: string) => void;
   onActionCompleted?: (action: ActionLogEntry) => void;
   onUiAction?: () => void;
   onStartGuide?: (guideId: string, startStep?: string) => void;
@@ -94,6 +103,7 @@ export function useChatStream({
   getAuthToken,
   getAppState,
   onAppCommand,
+  onNavigateRoute,
   onActionCompleted,
   onUiAction,
   onStartGuide,
@@ -165,6 +175,20 @@ export function useChatStream({
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('aia:app-command', { detail: event.appCommand }));
         }
+      }
+
+      if (event.action === 'navigate' && event.route) {
+        onNavigateRoute?.(event.route);
+        onUiAction?.();
+        return;
+      }
+
+      if (event.action === 'go_back') {
+        if (typeof window !== 'undefined' && window.history.length > 1) {
+          window.history.back();
+        }
+        onUiAction?.();
+        return;
       }
 
       void (async () => {
@@ -246,7 +270,7 @@ export function useChatStream({
         onUiAction?.();
       })();
     },
-    [onAppCommand, onUiAction]
+    [onAppCommand, onNavigateRoute, onUiAction]
   );
 
   const resolveHeaders = useCallback(async (): Promise<Record<string, string>> => {
@@ -511,6 +535,16 @@ export function useChatStream({
                     return { ...m, content: '', statusLabel: 'Reconnecting provider…' };
                   case 'follow_up_chips':
                     return { ...m, followUpChips: event.chips };
+                  case 'suggested_pages':
+                    return {
+                      ...m,
+                      suggestedPages: {
+                        status: event.status,
+                        question: event.question,
+                        pages: event.pages,
+                        postNavTask: event.postNavTask,
+                      },
+                    };
                   case 'export_file':
                     return { ...m, exportFile: event.exportFile };
                   case 'done':
@@ -1168,6 +1202,33 @@ export function useChatStream({
     });
   }, []);
 
+  const selectSuggestedPage = useCallback(
+    (messageId: string, page: SuggestedPageItem) => {
+      onAppCommand?.('NAVIGATE', { route: page.route });
+      onNavigateRoute?.(page.route);
+      onUiAction?.();
+      setMessages((prev) => {
+        const updated = prev.map((m) =>
+          m.id === messageId && m.suggestedPages
+            ? {
+                ...m,
+                suggestedPages: {
+                  ...m.suggestedPages,
+                  selectedRoute: page.route,
+                  pages: m.suggestedPages.pages.map((p) => ({
+                    ...p,
+                    isCurrent: p.route === page.route,
+                  })),
+                },
+              }
+            : m
+        );
+        return updated;
+      });
+    },
+    [onAppCommand, onNavigateRoute, onUiAction]
+  );
+
   const clearMessages = useCallback(() => {
     abortRef.current?.abort();
     setMessages([]);
@@ -1192,6 +1253,7 @@ export function useChatStream({
     appendGuideClarification,
     resolveGuideClarification,
     dismissGuideClarification,
+    selectSuggestedPage,
     clearMessages,
   };
 }

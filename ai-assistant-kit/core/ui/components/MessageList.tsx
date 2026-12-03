@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { marked, type Token, type Tokens } from 'marked';
 import {
   ArrowUpRight,
   Check,
@@ -21,6 +22,7 @@ import type {
   FormRequest,
   GuideClarificationOption,
   ImportPreviewResult,
+  SuggestedPageItem,
 } from '../../index.ts';
 import type { WidgetMessage } from '../hooks/useChatStream.ts';
 import { useVoiceInput } from '../hooks/useVoiceInput.ts';
@@ -30,6 +32,7 @@ import { ConfirmCard } from './ConfirmCard.tsx';
 import { ExportCard } from './ExportCard.tsx';
 import { HumanInLoopFormCard } from './HumanInLoopFormCard.tsx';
 import { ImportPreview } from './ImportPreview.tsx';
+import { SuggestedPagesCard } from './SuggestedPagesCard.tsx';
 
 export type SuggestionEntry =
   | string
@@ -172,179 +175,276 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
   );
 }
 
-function renderInlineFormatting(text: string): React.ReactNode[] {
-  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|(?<![A-Za-z0-9])_[^_\n]+?_(?![A-Za-z0-9]))/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
-      return (
-        <code
-          key={idx}
-          style={{
-            padding: '1px 6px',
-            borderRadius: '6px',
-            background: 'var(--aia-inset)',
-            border: '1px solid var(--aia-hairline)',
-            fontFamily: 'var(--aia-font-mono)',
-            fontSize: '0.86em',
-          }}
-        >
-          {part.slice(1, -1)}
-        </code>
-      );
+function renderMarkedInline(
+  tokens: Token[] | undefined,
+  onNavigateRoute?: (route: string) => void
+): React.ReactNode {
+  if (!tokens || tokens.length === 0) return null;
+  return tokens.map((tok, idx) => {
+    switch (tok.type) {
+      case 'text': {
+        const t = tok as Tokens.Text;
+        return t.tokens && t.tokens.length > 0 ? (
+          <React.Fragment key={idx}>{renderMarkedInline(t.tokens, onNavigateRoute)}</React.Fragment>
+        ) : (
+          <React.Fragment key={idx}>{t.text}</React.Fragment>
+        );
+      }
+      case 'strong':
+        return <strong key={idx}>{renderMarkedInline((tok as Tokens.Strong).tokens, onNavigateRoute)}</strong>;
+      case 'em':
+        return (
+          <em key={idx} style={{ color: 'var(--aia-text-muted)', fontSize: '0.92em' }}>
+            {renderMarkedInline((tok as Tokens.Em).tokens, onNavigateRoute)}
+          </em>
+        );
+      case 'del':
+        return <del key={idx}>{renderMarkedInline((tok as Tokens.Del).tokens, onNavigateRoute)}</del>;
+      case 'codespan':
+        return (
+          <code
+            key={idx}
+            style={{
+              padding: '1px 6px',
+              borderRadius: '6px',
+              background: 'var(--aia-inset)',
+              border: '1px solid var(--aia-hairline)',
+              fontFamily: 'var(--aia-font-mono)',
+              fontSize: '0.86em',
+            }}
+          >
+            {(tok as Tokens.Codespan).text}
+          </code>
+        );
+      case 'link': {
+        const link = tok as Tokens.Link;
+        const href = (link.href || '').trim();
+        const isInternalRoute = href.startsWith('/');
+        const isSafeHttp = /^https?:\/\//i.test(href);
+        if (isInternalRoute && onNavigateRoute) {
+          return (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => onNavigateRoute(href)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '3px',
+                padding: '0 4px',
+                margin: '0 1px',
+                border: 'none',
+                borderRadius: '5px',
+                background: 'color-mix(in oklab, var(--aia-primary) 12%, transparent)',
+                color: 'var(--aia-primary)',
+                fontWeight: 600,
+                fontSize: '0.95em',
+                cursor: 'pointer',
+                textDecoration: 'underline',
+              }}
+            >
+              <span>{renderMarkedInline(link.tokens, onNavigateRoute) || link.text || href}</span>
+              <ArrowUpRight size={11} />
+            </button>
+          );
+        }
+        if (isSafeHttp || isInternalRoute) {
+          return (
+            <a
+              key={idx}
+              href={href}
+              target={isSafeHttp ? '_blank' : undefined}
+              rel={isSafeHttp ? 'noopener noreferrer' : undefined}
+              style={{ color: 'var(--aia-primary)', fontWeight: 600, textDecoration: 'underline' }}
+            >
+              {renderMarkedInline(link.tokens, onNavigateRoute) || link.text || href}
+            </a>
+          );
+        }
+        return <React.Fragment key={idx}>{link.text || link.raw}</React.Fragment>;
+      }
+      case 'br':
+        return <br key={idx} />;
+      case 'escape':
+        return <React.Fragment key={idx}>{(tok as Tokens.Escape).text}</React.Fragment>;
+      default:
+        return <React.Fragment key={idx}>{'text' in tok && typeof tok.text === 'string' ? tok.text : tok.raw}</React.Fragment>;
     }
-    if (part.startsWith('**') && part.endsWith('**') && part.length >= 4) {
-      return <strong key={idx}>{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith('_') && part.endsWith('_') && part.length >= 3) {
-      return (
-        <em key={idx} style={{ color: 'var(--aia-text-muted)', fontSize: '0.92em' }}>
-          {part.slice(1, -1)}
-        </em>
-      );
-    }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
   });
 }
 
-function MarkdownContent({ text }: { text: string }) {
-  const blocks = text.split(/(```[\s\S]*?```)/g);
-
-  return (
-    <div style={{ fontSize: '13.5px', lineHeight: 1.6, wordBreak: 'break-word' }}>
-      {blocks.map((block, bIdx) => {
-        if (block.startsWith('```') && block.endsWith('```')) {
-          const lines = block.slice(3, -3).split('\n');
-          const lang = lines[0]?.trim() || '';
-          const code = lines.slice(1).join('\n');
-          return <CodeBlock key={bIdx} lang={lang} code={code} />;
-        }
-
-        const lines = block.split('\n');
-        const elements: React.ReactNode[] = [];
-        let idx = 0;
-
-        while (idx < lines.length) {
-          const line = lines[idx];
-          const trimmed = line.trim();
-
-          if (
-            trimmed.startsWith('|') &&
-            trimmed.endsWith('|') &&
-            idx + 1 < lines.length &&
-            /^\|[\s:|-]+\|$/.test(lines[idx + 1].trim())
-          ) {
-            const parseRow = (rowStr: string) =>
-              rowStr
-                .trim()
-                .slice(1, -1)
-                .split('|')
-                .map((cell) => cell.trim());
-
-            const headers = parseRow(trimmed);
-            idx += 2;
-            const bodyRows: string[][] = [];
-            while (idx < lines.length) {
-              const rowTrimmed = lines[idx].trim();
-              if (!rowTrimmed.startsWith('|') || !rowTrimmed.endsWith('|')) break;
-              bodyRows.push(parseRow(rowTrimmed));
-              idx += 1;
-            }
-
-            elements.push(
-              <div
-                key={`tbl-${idx}`}
-                style={{
-                  margin: '6px 0',
-                  borderRadius: '12px',
-                  border: '1px solid var(--aia-hairline)',
-                  background: 'var(--aia-inset)',
-                  overflowX: 'auto',
-                }}
-              >
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11.5px', textAlign: 'left' }}>
-                  <thead>
-                    <tr style={{ background: 'rgba(15, 23, 42, 0.04)' }}>
-                      {headers.map((h, hIdx) => (
-                        <th
-                          key={hIdx}
-                          style={{
-                            padding: '6px 8px',
-                            fontWeight: 600,
-                            borderBottom: '1px solid var(--aia-hairline)',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {h}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {bodyRows.map((row, rIdx) => (
-                      <tr key={rIdx}>
-                        {headers.map((_, cIdx) => (
-                          <td
-                            key={cIdx}
-                            style={{
-                              padding: '5px 8px',
-                              borderBottom:
-                                rIdx < bodyRows.length - 1 ? '1px solid var(--aia-hairline)' : 'none',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {renderInlineFormatting(row[cIdx] || '')}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            );
-            continue;
-          }
-
-          if (!trimmed) {
-            elements.push(<div key={`sp-${idx}`} style={{ height: '4px' }} />);
-          } else if (trimmed.startsWith('Source:')) {
-            elements.push(
-              <div
-                key={`src-${idx}`}
-                style={{
-                  marginTop: '6px',
-                  paddingTop: '6px',
-                  borderTop: '1px solid var(--aia-hairline)',
-                  fontSize: '12px',
-                  color: 'var(--aia-text-muted)',
-                }}
-              >
-                {renderInlineFormatting(trimmed)}
-              </div>
-            );
-          } else if (/^#{1,3}\s+/.test(trimmed)) {
-            elements.push(
-              <div key={`h-${idx}`} style={{ fontWeight: 700, fontFamily: 'var(--aia-font-display)', marginTop: '4px' }}>
-                {renderInlineFormatting(trimmed.replace(/^#{1,3}\s+/, ''))}
-              </div>
-            );
-          } else if (/^(\d+\.|-|\*)\s+/.test(trimmed)) {
-            elements.push(
-              <div key={`li-${idx}`} style={{ paddingLeft: '10px' }}>
-                {renderInlineFormatting(trimmed)}
-              </div>
-            );
-          } else {
-            elements.push(<div key={`p-${idx}`}>{renderInlineFormatting(trimmed)}</div>);
-          }
-          idx += 1;
-        }
-
+function renderMarkedBlocks(
+  tokens: Token[],
+  onNavigateRoute?: (route: string) => void
+): React.ReactNode[] {
+  return tokens.map((tok, idx) => {
+    switch (tok.type) {
+      case 'space':
+        return <div key={`sp-${idx}`} style={{ height: '3px' }} />;
+      case 'code': {
+        const c = tok as Tokens.Code;
+        return <CodeBlock key={`code-${idx}`} lang={c.lang || ''} code={c.text} />;
+      }
+      case 'heading': {
+        const h = tok as Tokens.Heading;
         return (
-          <div key={bIdx} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            {elements}
+          <div
+            key={`h-${idx}`}
+            style={{
+              fontWeight: 700,
+              fontFamily: 'var(--aia-font-display)',
+              fontSize: h.depth <= 2 ? '14px' : '13.5px',
+              marginTop: '4px',
+            }}
+          >
+            {renderMarkedInline(h.tokens, onNavigateRoute)}
           </div>
         );
-      })}
+      }
+      case 'blockquote': {
+        const bq = tok as Tokens.Blockquote;
+        return (
+          <div
+            key={`bq-${idx}`}
+            style={{
+              borderLeft: '3px solid var(--aia-primary)',
+              paddingLeft: '10px',
+              margin: '4px 0',
+              color: 'var(--aia-text-muted)',
+            }}
+          >
+            {renderMarkedBlocks(bq.tokens, onNavigateRoute)}
+          </div>
+        );
+      }
+      case 'list': {
+        const list = tok as Tokens.List;
+        const Tag = list.ordered ? 'ol' : 'ul';
+        return (
+          <Tag
+            key={`lst-${idx}`}
+            style={{
+              margin: '2px 0',
+              paddingLeft: '18px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '3px',
+            }}
+          >
+            {list.items.map((item, liIdx) => (
+              <li key={liIdx}>
+                {item.tokens ? renderMarkedBlocks(item.tokens, onNavigateRoute) : item.text}
+              </li>
+            ))}
+          </Tag>
+        );
+      }
+      case 'table': {
+        const tbl = tok as Tokens.Table;
+        return (
+          <div
+            key={`tbl-${idx}`}
+            style={{
+              margin: '6px 0',
+              borderRadius: '12px',
+              border: '1px solid var(--aia-hairline)',
+              background: 'var(--aia-inset)',
+              overflowX: 'auto',
+            }}
+          >
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11.5px', textAlign: 'left' }}>
+              <thead>
+                <tr style={{ background: 'rgba(15, 23, 42, 0.04)' }}>
+                  {tbl.header.map((hCell, hIdx) => (
+                    <th
+                      key={hIdx}
+                      style={{
+                        padding: '6px 8px',
+                        fontWeight: 600,
+                        borderBottom: '1px solid var(--aia-hairline)',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {renderMarkedInline(hCell.tokens, onNavigateRoute)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {tbl.rows.map((row, rIdx) => (
+                  <tr key={rIdx}>
+                    {row.map((cell, cIdx) => (
+                      <td
+                        key={cIdx}
+                        style={{
+                          padding: '5px 8px',
+                          borderBottom: rIdx < tbl.rows.length - 1 ? '1px solid var(--aia-hairline)' : 'none',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {renderMarkedInline(cell.tokens, onNavigateRoute)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      }
+      case 'hr':
+        return <hr key={`hr-${idx}`} style={{ border: 'none', borderTop: '1px solid var(--aia-hairline)', margin: '6px 0' }} />;
+      case 'paragraph':
+      case 'text': {
+        const p = tok as Tokens.Paragraph | Tokens.Text;
+        const trimmed = (p.text || '').trim();
+        if (trimmed.startsWith('Source:')) {
+          return (
+            <div
+              key={`src-${idx}`}
+              style={{
+                marginTop: '6px',
+                paddingTop: '6px',
+                borderTop: '1px solid var(--aia-hairline)',
+                fontSize: '12px',
+                color: 'var(--aia-text-muted)',
+              }}
+            >
+              {renderMarkedInline(p.tokens, onNavigateRoute)}
+            </div>
+          );
+        }
+        return (
+          <div key={`p-${idx}`}>
+            {p.tokens && p.tokens.length > 0 ? renderMarkedInline(p.tokens, onNavigateRoute) : p.text}
+          </div>
+        );
+      }
+      default:
+        return (
+          <div key={`raw-${idx}`}>
+            {'tokens' in tok && Array.isArray(tok.tokens)
+              ? renderMarkedBlocks(tok.tokens, onNavigateRoute)
+              : 'text' in tok && typeof tok.text === 'string'
+                ? tok.text
+                : tok.raw}
+          </div>
+        );
+    }
+  });
+}
+
+function MarkdownContent({
+  text,
+  onNavigateRoute,
+}: {
+  text: string;
+  onNavigateRoute?: (route: string) => void;
+}) {
+  const tokens = marked.lexer(text, { gfm: true, breaks: true });
+  return (
+    <div style={{ fontSize: '13.5px', lineHeight: 1.6, wordBreak: 'break-word', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+      {renderMarkedBlocks(tokens, onNavigateRoute)}
     </div>
   );
 }
@@ -388,6 +488,10 @@ export interface MessageListProps {
   onEditMessage?: (messageId: string, nextText: string) => void;
   onSelectGuideOption?: (messageId: string, option: GuideClarificationOption) => void;
   onVoiceClarificationReply?: (transcript: string) => void;
+  onNavigateRoute?: (route: string) => void;
+  onSelectSuggestedPage?: (messageId: string, page: SuggestedPageItem) => void;
+  onGuidePage?: (page: SuggestedPageItem) => void;
+  onOpenPagePalette?: () => void;
   onActionCompleted?: (action: ActionLogEntry) => void;
   onExportDownloaded?: (exportFile: ExportFilePayload) => void;
 }
@@ -418,6 +522,10 @@ export function MessageList({
   onEditMessage,
   onSelectGuideOption,
   onVoiceClarificationReply,
+  onNavigateRoute,
+  onSelectSuggestedPage,
+  onGuidePage,
+  onOpenPagePalette,
   onExportDownloaded,
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -805,7 +913,7 @@ export function MessageList({
                   )}
 
                   {msg.content ? (
-                    <MarkdownContent text={msg.content} />
+                    <MarkdownContent text={msg.content} onNavigateRoute={onNavigateRoute} />
                   ) : msg.isStreaming ? (
                     <span style={{ fontSize: '13px', color: 'var(--aia-subtle)' }}>
                       {msg.statusLabel || 'Thinking…'}
@@ -814,6 +922,18 @@ export function MessageList({
                 </>
               )}
             </div>
+
+            {!isUser && !msg.isStreaming && msg.suggestedPages && msg.suggestedPages.pages.length > 0 && (
+              <SuggestedPagesCard
+                status={msg.suggestedPages.status}
+                question={msg.suggestedPages.question}
+                pages={msg.suggestedPages.pages}
+                selectedRoute={msg.suggestedPages.selectedRoute}
+                onSelectPage={(page) => onSelectSuggestedPage?.(msg.id, page)}
+                onGuidePage={onGuidePage}
+                onOpenPalette={onOpenPagePalette}
+              />
+            )}
 
             {!isUser && !msg.isStreaming && msg.guideClarification && msg.guideClarification.options.length > 0 && (
               <div

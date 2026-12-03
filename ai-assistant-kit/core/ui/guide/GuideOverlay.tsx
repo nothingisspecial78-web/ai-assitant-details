@@ -14,8 +14,10 @@ import {
   Sparkles,
   AlertTriangle,
 } from 'lucide-react';
+import type { Driver } from 'driver.js';
 import type { GuideDef, GuideStep } from '../../index.ts';
 import { GuideAvatarController } from './GuideAvatarController.ts';
+import { destroyDriverSpotlight, syncDriverSpotlight } from './driverSpotlight.ts';
 
 export interface GuideOverlayProps {
   guide: GuideDef;
@@ -62,6 +64,7 @@ export function GuideOverlay({
 }: GuideOverlayProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const avatarControllerRef = useRef<GuideAvatarController | null>(null);
+  const driverRef = useRef<Driver | null>(null);
   const [hideAvatar, setHideAvatar] = useState(false);
   const [passwordFocused, setPasswordFocused] = useState(false);
 
@@ -163,6 +166,29 @@ export function GuideOverlay({
     avatarControllerRef.current?.setSpeaking(isSpeaking);
   }, [isSpeaking, hideAvatar]);
 
+  // Manage backdrop & active target spotlight cutout via driver.js
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (targetNotFound || !targetRect || !currentStep?.target?.guideId) {
+      destroyDriverSpotlight(driverRef);
+      return;
+    }
+    const sel = `[data-guide-id="${currentStep.target.guideId}"]`;
+    const targetEl = document.querySelector(sel);
+    if (targetEl) {
+      syncDriverSpotlight(driverRef, targetEl, {
+        overlayOpacity: 0.45,
+        stagePadding: 8,
+        stageRadius: 14,
+      });
+    } else {
+      destroyDriverSpotlight(driverRef);
+    }
+    return () => {
+      destroyDriverSpotlight(driverRef);
+    };
+  }, [currentStep?.target?.guideId, targetRect, targetNotFound]);
+
   const totalSteps = guide.steps.length;
   const stepNumber = currentStepIndex + 1;
   const useMl = lang === 'ml';
@@ -183,35 +209,9 @@ export function GuideOverlay({
       aria-modal="false"
       aria-label="Interactive Guide Walkthrough"
     >
-      {/* 1. Full-screen Spotlight Cutout Overlay (passes clicks through hole to underlying target) */}
-      <svg className="aia-guide-svg" aria-hidden="true">
-        <defs>
-          <mask id="aia-guide-spotlight-mask">
-            <rect x="0" y="0" width="100%" height="100%" fill="white" />
-            {targetRect && (
-              <rect
-                x={spotX}
-                y={spotY}
-                width={spotW}
-                height={spotH}
-                rx="14"
-                ry="14"
-                fill="black"
-              />
-            )}
-          </mask>
-        </defs>
-
-        <rect
-          x="0"
-          y="0"
-          width="100%"
-          height="100%"
-          fill="rgba(15, 23, 42, 0.56)"
-          mask="url(#aia-guide-spotlight-mask)"
-        />
-
-        {targetRect && (
+      {/* 1. Target highlight outline ring when rect is available (backdrop stage handled by driver.js) */}
+      {targetRect && (
+        <svg className="aia-guide-svg" aria-hidden="true">
           <rect
             x={spotX}
             y={spotY}
@@ -225,8 +225,8 @@ export function GuideOverlay({
             strokeDasharray="6 4"
             className="aia-guide-ring"
           />
-        )}
-      </svg>
+        </svg>
+      )}
 
       {/* 2. Full-viewport 3D Avatar Canvas */}
       {!hideAvatar && (

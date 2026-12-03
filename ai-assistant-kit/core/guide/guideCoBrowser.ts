@@ -1,3 +1,9 @@
+import {
+  buildRoleScopedPageCatalog,
+  parseNavigationIntent,
+  resolvePageNavigation,
+} from '../navigation/pageNavigator.ts';
+import { fuzzySearchItems } from '../search/fuzzyMatcher.ts';
 import type {
   AvailableRouteHint,
   GuideClarificationOption,
@@ -700,6 +706,46 @@ export function detectAmbiguousGuidePaths(params: DetectAmbiguityParams): GuideS
   const cleanGoal = goal.trim();
   if (!cleanGoal) return null;
 
+  // Handle explicit page navigation queries ("guide me to reports page", "go to settings")
+  // using the shared Fuse-based page catalog so duplicate/similar pages clarify cleanly.
+  const navIntent = parseNavigationIntent(cleanGoal.replace(/^(?:guide\s+me\s+(?:to\s+)?|walk\s+me\s+through\s+)/i, 'go to '), availableRoutes);
+  if (navIntent && availableRoutes.length > 0) {
+    const { permittedPages, restrictedPages } = buildRoleScopedPageCatalog({
+      adapterPages: routeMetadata.map((m) => ({
+        route: m.route,
+        pageName: availableRoutes.find((r) => r.route === m.route)?.label || m.route,
+        description: m.description,
+        category: m.category,
+        roles: m.roles,
+      })),
+      domRoutes: availableRoutes,
+      userRole,
+    });
+    const navRes = resolvePageNavigation({
+      query: navIntent.targetQuery,
+      pages: permittedPages,
+      restrictedPages,
+      currentRoute,
+      postNavTask: navIntent.postNavTask,
+    });
+    if (navRes.status === 'ambiguous' && navRes.suggestedPages.length >= 2) {
+      return {
+        action: 'clarify',
+        question:
+          navRes.question ||
+          `Multiple pages match "${navIntent.targetQuery}". Which page would you like me to guide you to?`,
+        options: navRes.suggestedPages.slice(0, 5).map((p) => ({
+          id: p.id,
+          label: p.label,
+          ...(p.description ? { description: `${p.route} — ${p.description}`.slice(0, 140) } : { description: p.route }),
+          refinedGoal: navIntent.postNavTask ? `${navIntent.postNavTask} on ${p.label}` : `Go to ${p.label}`,
+          route: p.route,
+        })),
+        tip: truncateTipWords('Select the page you want to open in chat.'),
+      };
+    }
+  }
+
   const lowerGoal = cleanGoal.toLowerCase();
   const isGenericOverviewGoal =
     lowerGoal.includes('main actions on this page') ||
@@ -1092,21 +1138,22 @@ export function matchClarificationReply(
     return labelMatches[0]!;
   }
 
-  const replyTokens = normalizePhraseTokens(clean);
-  if (replyTokens.length === 0) return null;
+  const fuseMatches = fuzzySearchItems(clean, options, {
+    keys: [
+      { name: 'label', weight: 0.55 },
+      { name: 'route', weight: 0.25 },
+      { name: 'description', weight: 0.2 },
+    ],
+    threshold: 0.45,
+    useTokenSearch: true,
+  });
 
-  const scored = options
-    .map((opt) => {
-      const optTokens = tokenizeOptionIdentity(opt.label, opt.id);
-      const hits = replyTokens.filter((t) => optTokens.includes(t)).length;
-      return { opt, hits };
-    })
-    .filter((x) => x.hits > 0)
-    .sort((a, b) => b.hits - a.hits);
-
-  if (scored.length === 1) return scored[0]!.opt;
-  if (scored.length > 1 && scored[0]!.hits > scored[1]!.hits) {
-    return scored[0]!.opt;
+  if (fuseMatches.length === 1) return fuseMatches[0]!.item;
+  if (
+    fuseMatches.length > 1 &&
+    fuseMatches[0]!.score - fuseMatches[1]!.score >= 0.08
+  ) {
+    return fuseMatches[0]!.item;
   }
 
   return null;

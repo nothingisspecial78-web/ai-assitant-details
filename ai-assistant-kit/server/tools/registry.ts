@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import type { AppProfile } from '../../core/index.ts';
+import {
+  buildRoleScopedPageCatalog,
+  resolvePageNavigation,
+  type AppProfile,
+  type PageNavigationResolution,
+} from '../../core/index.ts';
 import type { OpenAiToolSpec } from '../../core/providers/client.ts';
 import type { AccessScope } from '../../core/security/scope.ts';
 import type { AdapterToolDef, AssistantKitAdapter } from '../../adapter/contract.ts';
@@ -372,6 +377,100 @@ function buildStartGuideTool(): ToolDefinition {
   };
 }
 
+function buildNavigateToPageTool(): ToolDefinition {
+  return {
+    name: 'navigate_to_page',
+    description:
+      'Navigate the user to an application page matching their request, list suggested pages, or ask which page they want when multiple matching pages exist.',
+    risk: 'read',
+    inputSchema: z.object({
+      query: z.string().min(1).describe('Page name, route path, or user navigation request'),
+      confirmedRoute: z.string().optional().describe('Optional confirmed route chosen by the user'),
+    }),
+    jsonParameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Page name, route, or destination keyword' },
+        confirmedRoute: { type: 'string', description: 'Optional exact route path confirmed by the user' },
+      },
+      required: ['query'],
+    },
+    summarize: (args) => `Navigate to "${String(args.query || args.confirmedRoute || 'page')}"`,
+    async execute(args, ctx): Promise<ToolExecutionResult> {
+      const resolution = resolveAppNavigationForUser({
+        query: typeof args.query === 'string' ? args.query : String(args.confirmedRoute || ''),
+        confirmedRoute: typeof args.confirmedRoute === 'string' ? args.confirmedRoute : undefined,
+        appId: ctx.appId,
+        scope: ctx.scope,
+        appState: ctx.appState,
+      });
+
+      const uiAction =
+        resolution.status === 'navigate' && resolution.targetRoute
+          ? {
+              action: 'navigate' as const,
+              route: resolution.targetRoute,
+              label: resolution.targetLabel || resolution.targetRoute,
+              appCommand: {
+                command: 'NAVIGATE',
+                payload: { route: resolution.targetRoute },
+              },
+            }
+          : resolution.status === 'history_back'
+            ? {
+                action: 'go_back' as const,
+                label: 'Previous Page',
+                appCommand: {
+                  command: 'GO_BACK',
+                  payload: {},
+                },
+              }
+            : undefined;
+
+      return {
+        ok: resolution.status !== 'forbidden',
+        summary: resolution.message,
+        data: resolution,
+        navigation: resolution,
+        ...(uiAction ? { uiAction } : {}),
+      };
+    },
+  };
+}
+
+export function resolveAppNavigationForUser(params: {
+  query: string;
+  appId?: string;
+  scope?: AccessScope;
+  appState?: Record<string, unknown>;
+  contextRoute?: string;
+  confirmedRoute?: string;
+}): PageNavigationResolution {
+  const adapter = getRegisteredKitAdapter(params.appId);
+  const rawDomRoutes = Array.isArray(params.appState?.availableRoutes)
+    ? (params.appState!.availableRoutes as Array<{ route: string; label: string; description?: string }>)
+    : [];
+  const currentRoute =
+    params.contextRoute ||
+    (typeof params.appState?.pathname === 'string' ? params.appState.pathname : '/');
+  const userRole = String(params.scope?.canonicalRole || params.scope?.role || 'PUBLIC');
+
+  const { permittedPages, restrictedPages } = buildRoleScopedPageCatalog({
+    adapterPages: adapter?.pages,
+    featureMap: adapter?.featureMap,
+    domRoutes: rawDomRoutes,
+    userRole,
+  });
+
+  return resolvePageNavigation({
+    query: params.query,
+    pages: permittedPages,
+    restrictedPages,
+    currentRoute,
+    confirmedRoute: params.confirmedRoute,
+  });
+}
+
 function adaptCustomTool(tool: AdapterToolDef): ToolDefinition {
   const props: Record<string, { type: string; description: string; enum?: string[] }> = {};
   const required: string[] = [];
@@ -432,6 +531,7 @@ export class ToolRegistry {
       buildPlatformOverviewTool(),
       buildExportDataTool(),
       buildStartGuideTool(),
+      buildNavigateToPageTool(),
     ]) {
       this.builtins.set(t.name, t);
     }

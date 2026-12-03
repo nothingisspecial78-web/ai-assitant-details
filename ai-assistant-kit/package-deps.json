@@ -1,6 +1,6 @@
 {
   "name": "ai-assistant-kit",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Self-contained, embeddable multi-tenant AI assistant kit with 3D avatar guide, role scoping, provider fallback, and payment gating",
   "dependencies": {
     "@floating-ui/dom": {
@@ -23,9 +23,19 @@
       "purpose": "Utility for constructing conditional className strings",
       "licence": "MIT"
     },
+    "cmdk": {
+      "version": "^1.1.1",
+      "purpose": "Accessible quick page switcher command menu (Cmd/Ctrl+K) in the assistant UI",
+      "licence": "MIT"
+    },
     "docx": {
       "version": "^9.15.4",
       "purpose": "Pure JavaScript Word (.docx) document generator",
+      "licence": "MIT"
+    },
+    "driver.js": {
+      "version": "^1.14.0",
+      "purpose": "Animated SVG stage spotlight cutout and scroll-into-view engine for Guide Mode",
       "licence": "MIT"
     },
     "exceljs": {
@@ -42,6 +52,11 @@
       "version": "^8.7.4",
       "purpose": "IP and per-user rate limiting middleware",
       "licence": "MIT"
+    },
+    "fuse.js": {
+      "version": "^7.5.0",
+      "purpose": "Weighted Bitap fuzzy matching for page navigation, disambiguation, and guide search",
+      "licence": "Apache-2.0"
     },
     "jsonwebtoken": {
       "version": "^9.0.3",
@@ -67,6 +82,16 @@
       "version": "^1.13.0",
       "purpose": "Word (.docx) document text extraction for uploaded attachments",
       "licence": "BSD-2-Clause"
+    },
+    "marked": {
+      "version": "^18.4.0",
+      "purpose": "CommonMark + GFM lexer for safe React Markdown and clickable internal route links",
+      "licence": "MIT"
+    },
+    "minisearch": {
+      "version": "^7.2.0",
+      "purpose": "BM25+ full-text inverted index with prefix & fuzzy scoring for Hybrid RAG",
+      "licence": "MIT"
     },
     "multer": {
       "version": "^2.5.0",

@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Crosshair, Lock, Sparkles } from 'lucide-react';
+import {
+  buildRoleScopedPageCatalog,
+  matchClarificationReply,
+  shouldTriggerGuideMode,
+} from '../index.ts';
 import type {
   ActionLogEntry,
   AvailableRouteHint,
@@ -8,10 +13,11 @@ import type {
   GuideClarificationOption,
   GuideDef,
   GuideStep,
+  PageCatalogEntry,
   RightClickContext,
+  SuggestedPageItem,
   WidgetBillingStatus,
 } from '../index.ts';
-import { matchClarificationReply, shouldTriggerGuideMode } from '../index.ts';
 import { AgentCursorOverlay } from './components/AgentCursorOverlay.tsx';
 import { AssistantAvatar3D } from './components/AssistantAvatar3D.tsx';
 import { Composer } from './components/Composer.tsx';
@@ -20,11 +26,13 @@ import { CursorInspector } from './components/CursorInspector.tsx';
 import { FileDrop } from './components/FileDrop.tsx';
 import { HistoryDrawer } from './components/HistoryDrawer.tsx';
 import { MessageList } from './components/MessageList.tsx';
+import { PagePaletteDialog } from './components/PagePaletteDialog.tsx';
 import { Panel } from './components/Panel.tsx';
 import { PersonalizationModal } from './components/PersonalizationModal.tsx';
 import { ScreenShareGlow } from './components/ScreenShareGlow.tsx';
 import { UserCursorOverlay } from './components/UserCursorOverlay.tsx';
 import { GuideCursor, GuideEngine, GuideOverlay } from './guide/index.ts';
+import { getAvailableRoutes as getDomAvailableRoutes } from './guide/pageMap.ts';
 import { useChatStorage } from './hooks/useChatStorage.ts';
 import { useChatStream } from './hooks/useChatStream.ts';
 import { type StartGuideOptions, useGuideCoBrowser } from './hooks/useGuideCoBrowser.ts';
@@ -94,7 +102,22 @@ export interface AssistantWidgetProps {
   /** Optional 12-key Adapter configuration object */
   config?: {
     app?: { id?: string; name?: string; theme?: { colors?: { primary?: string; primaryText?: string; accent?: string; surface?: string; text?: string } } };
-    pages?: Array<{ route?: string; routePatterns?: string[]; pageName?: string; title?: string }>;
+    pages?: Array<{
+      route?: string;
+      routePatterns?: string[];
+      pageName?: string;
+      title?: string;
+      description?: string;
+      category?: string;
+      roles?: string[];
+    }>;
+    featureMap?: Array<{
+      title?: string;
+      what?: string;
+      where?: string;
+      route?: string;
+      who?: string[];
+    }>;
   };
   /** Optional verified session info shorthand */
   session?: AssistantWidgetSession;
@@ -108,6 +131,7 @@ export interface AssistantWidgetProps {
   getAppState?: () => Record<string, unknown>;
   getAvailableRoutes?: () => AvailableRouteHint[];
   getAppContext?: () => string;
+  onNavigate?: (route: string) => void;
   onAppCommand?: (command: string, payload: Record<string, unknown>) => void;
   title?: string;
   suggestions?: string[];
@@ -134,6 +158,7 @@ export function AssistantWidget({
   getAppState: rawGetAppState,
   getAvailableRoutes: rawGetAvailableRoutes,
   getAppContext,
+  onNavigate,
   onAppCommand,
   title: rawTitle,
   suggestions,
@@ -196,6 +221,7 @@ export function AssistantWidget({
   const [pendingContexts, setPendingContexts] = useState<RightClickContext[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [activeOverlay, setActiveOverlay] = useState<'none' | 'history' | 'personalize'>('none');
+  const [pagePaletteOpen, setPagePaletteOpen] = useState(false);
   const [mobileMode, setMobileMode] = useState<'compact' | 'full'>('compact');
   const [isMobileViewport, setIsMobileViewport] = useState(
     () => typeof window !== 'undefined' && window.innerWidth <= 640
@@ -269,6 +295,8 @@ export function AssistantWidget({
 
   const onAppCommandRef = useRef(onAppCommand);
   onAppCommandRef.current = onAppCommand;
+  const onNavigateRef = useRef(onNavigate);
+  onNavigateRef.current = onNavigate;
   const getAuthTokenRef = useRef(getAuthToken);
   getAuthTokenRef.current = getAuthToken;
   const getAppStateRef = useRef(getAppState);
@@ -336,6 +364,88 @@ export function AssistantWidget({
     return () => window.removeEventListener('aia:billing-refresh', onRefresh);
   }, [refreshBillingStatus, open, userKey, reactivePagePath]);
 
+  const navigateInApp = useCallback((route: string, includeAppCommand = true) => {
+    const cleanRoute = (route || '').trim();
+    if (!cleanRoute) return;
+    onNavigateRef.current?.(cleanRoute);
+    if (includeAppCommand) {
+      onAppCommandRef.current?.('NAVIGATE', { route: cleanRoute });
+    }
+    if (
+      !onNavigateRef.current &&
+      !onAppCommandRef.current &&
+      typeof window !== 'undefined' &&
+      window.location.pathname !== cleanRoute
+    ) {
+      window.history.pushState({}, '', cleanRoute);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }
+    setLocationTick((n) => n + 1);
+  }, []);
+
+  const collectClientRoutes = useCallback((): AvailableRouteHint[] => {
+    const merged = new Map<string, AvailableRouteHint>();
+    const pushAll = (list?: AvailableRouteHint[]) => {
+      for (const r of list || []) {
+        if (!r?.route) continue;
+        if (!merged.has(r.route)) merged.set(r.route, r);
+      }
+    };
+    pushAll(rawGetAvailableRoutes?.());
+    if (config?.pages?.length) {
+      pushAll(
+        config.pages
+          .map((p) => ({
+            route: p.route || p.routePatterns?.[0] || '/',
+            label: p.pageName || p.title || p.route || 'Page',
+            description: p.description,
+          }))
+          .filter((r) => Boolean(r.route))
+      );
+    }
+    if (typeof document !== 'undefined') {
+      pushAll(getDomAvailableRoutes());
+    }
+    return Array.from(merged.values());
+  }, [rawGetAvailableRoutes, config]);
+
+  const roleScopedPages = useMemo<PageCatalogEntry[]>(() => {
+    void locationTick;
+    void open;
+    const role =
+      session?.role ||
+      (typeof rawGetAppState?.()?.role === 'string' ? String(rawGetAppState().role) : 'PUBLIC');
+    const domRoutes = typeof document !== 'undefined' ? getDomAvailableRoutes() : [];
+    const hostRoutes = rawGetAvailableRoutes ? rawGetAvailableRoutes() : [];
+    return buildRoleScopedPageCatalog({
+      adapterPages: config?.pages,
+      featureMap: config?.featureMap,
+      domRoutes: [...hostRoutes, ...domRoutes],
+      userRole: role,
+    }).permittedPages;
+  }, [config, rawGetAvailableRoutes, rawGetAppState, session?.role, locationTick, open]);
+
+  // ⌘K / Ctrl+K opens cmdk Quick Page Switcher when the assistant panel is open
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPagePaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open]);
+
+  const getAppStateForStream = useCallback(() => {
+    const base = getAppStateRef.current ? getAppStateRef.current() : {};
+    return {
+      ...base,
+      availableRoutes: collectClientRoutes(),
+    };
+  }, [collectClientRoutes]);
+
   const handleStartGuide = useCallback(
     async (guideId: string, startStep?: string) => {
       try {
@@ -391,6 +501,7 @@ export function AssistantWidget({
     appendGuideClarification,
     resolveGuideClarification,
     dismissGuideClarification,
+    selectSuggestedPage,
     clearMessages,
   } = useChatStream({
     appId,
@@ -400,8 +511,9 @@ export function AssistantWidget({
     initialMessages: activeThread.messages,
     personalization,
     getAuthToken,
-    getAppState,
+    getAppState: getAppStateForStream,
     onAppCommand,
+    onNavigateRoute: (route) => navigateInApp(route, false),
     onActionCompleted: handleActionCompleted,
     onUiAction: handleUiAction,
     onStartGuide: handleStartGuide,
@@ -428,7 +540,7 @@ export function AssistantWidget({
     getAvailableRoutes,
     getAppContext,
     onNavigate: (route) => {
-      onAppCommandRef.current?.('NAVIGATE', { route });
+      navigateInApp(route, true);
     },
     onClarifyRequested: (clarify) => {
       appendGuideClarification({
@@ -892,6 +1004,7 @@ export function AssistantWidget({
           setMobileMode('full');
           setActiveOverlay((cur) => (cur === 'personalize' ? 'none' : 'personalize'));
         }}
+        onOpenPages={roleScopedPages.length > 0 ? () => setPagePaletteOpen(true) : undefined}
         onNewChat={() => {
           setActiveOverlay('none');
           createNewThread();
@@ -1107,6 +1220,16 @@ export function AssistantWidget({
                 onVoiceClarificationReply={(transcript) => {
                   tryResolvePendingClarification(transcript);
                 }}
+                onNavigateRoute={(route) => navigateInApp(route, true)}
+                onSelectSuggestedPage={selectSuggestedPage}
+                onGuidePage={(page: SuggestedPageItem) => {
+                  setPendingContexts([]);
+                  void launchCoBrowserGuide(`Show me main actions on ${page.label}`, {
+                    confirmedPath: true,
+                    preferredRoute: page.route,
+                  });
+                }}
+                onOpenPagePalette={() => setPagePaletteOpen(true)}
                 onSubmitForm={(messageId, form, values) => {
                   submitInteractiveForm(messageId, form, values);
                   chipsCacheRef.current.clear();
@@ -1260,6 +1383,16 @@ export function AssistantWidget({
           )}
         </FileDrop>
       </Panel>
+
+      <PagePaletteDialog
+        open={pagePaletteOpen}
+        pages={roleScopedPages}
+        currentRoute={reactivePagePath}
+        onOpenChange={setPagePaletteOpen}
+        onSelectPage={(page) => {
+          navigateInApp(page.route, true);
+        }}
+      />
 
       <GuideCursor
         active={guideCoBrowser.active}

@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
+import type { Driver } from 'driver.js';
 import {
   ArrowLeft,
   ArrowRight,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { GuideStepResponse } from '../../index.ts';
 import { useVoiceInput } from '../hooks/useVoiceInput.ts';
+import { destroyDriverSpotlight, syncDriverSpotlight } from './driverSpotlight.ts';
 import { computeGuideCursorLayout, type LayoutRectLike } from './guidePositioning.ts';
 
 function toLayoutRect(r: DOMRect): LayoutRectLike {
@@ -353,6 +355,23 @@ export function GuideCursor({
   const isComplete = decision?.action === 'complete';
   const isAskUser = decision?.action === 'ask_user';
   const isRefresh = decision?.action === 'refresh_and_retry';
+
+  // Use driver.js to provide animated SVG spotlight & smooth scroll on active target
+  const driverRef = useRef<Driver | null>(null);
+  useEffect(() => {
+    if (!active || loading || isComplete || isAskUser || isRefresh || !targetElement) {
+      destroyDriverSpotlight(driverRef);
+      return;
+    }
+    syncDriverSpotlight(driverRef, targetElement, {
+      overlayOpacity: 0.24,
+      stagePadding: 8,
+      stageRadius: 12,
+    });
+    return () => {
+      destroyDriverSpotlight(driverRef);
+    };
+  }, [active, loading, isComplete, isAskUser, isRefresh, targetElement]);
 
   const effectiveTotal = useMemo(() => {
     if (typeof totalSteps === 'number' && totalSteps >= 1) {

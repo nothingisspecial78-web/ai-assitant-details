@@ -81,8 +81,9 @@ Only after completing and verifying Phase 1:
 2. Mount backend & UI cleanly without altering the host app's layout, styles, or 3D avatar visuals:
    - Express: `mountAssistantRouter(app, '/api/assistant', myAppAdapter)`
    - Next.js App Router (`app/api/assistant/[...route]/route.ts`): `createAssistantNextHandler({ config: myAppAdapter })`
-   - Root UI Layout: `<AssistantWidget config={myAppAdapter} apiUrl="/api/assistant" getAuthToken={...} session={...} onAppCommand={...} />`
+   - Root UI Layout: `<AssistantWidget config={myAppAdapter} apiUrl="/api/assistant" getAuthToken={...} session={...} onNavigate={(route) => router.push(route)} onAppCommand={...} />`
    - Decorate real UI buttons, tabs, links, forms, and export triggers with matching `data-guide-id="..."` / `data-ai-id="..."` attributes.
+   - Install all runtime dependencies declared in `./ai-assistant-kit/package-deps.json` (`cmdk`, `driver.js`, `fuse.js`, `marked`, `minisearch`, `@floating-ui/dom`, etc.).
 
 ================================================================================
 PHASE 3 — FULL QA, SELF-AUDIT, LIST ALL UPDATES & TEST EVERYTHING
@@ -98,7 +99,7 @@ After finishing all integration edits, carefully inspect EVERYTHING to ensure ze
      * Sector `ADMIN` A gets ONLY Sector A rows and is politely refused Sector B / platform-wide queries.
      * `USER` gets ONLY own personal records and is refused other users / admin data.
    - **Whole-App RAG Awareness**: Asking what any feature does, where it lives, who can use it, how to use it, and alternative methods returns accurate grounded instructions.
-   - **Guide Mode**: Walkthroughs launch smoothly across routes without abort errors (`signal is aborted without reason`) or unrelated clarifier options (such as `/admin/bugs` during financial report downloads).
+   - **Guide Mode & Page Navigation**: Walkthroughs launch smoothly across routes with `driver.js` spotlighting + `@floating-ui/dom` positioning; `"go to <page>"` navigates to the requested page in Suggested Pages (`navigate_to_page` + `⌘K` `cmdk` switcher), asks the user when multiple similarly named pages exist, and blocks restricted admin routes for unauthorized roles.
    - **Contextual Suggestion Chips**: Tags dynamically adapt to current route, role tier, and queried record/conversation topic.
    - **Imports, Exports (CSV/XLSX/DOCX/PDF with Malayalam), Voice/Images & Billing/Credits**: All verified cleanly.
 3. Produce a clear final report listing:

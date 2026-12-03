@@ -1,11 +1,14 @@
 import crypto from 'node:crypto';
 import {
+  buildRoleScopedPageCatalog,
   DEFAULT_AGENT_MAX_STEPS,
   DEFAULT_MAX_HISTORY_TOKENS,
+  parseNavigationIntent,
   type AppProfile,
   type AssistantSseEvent,
   type ChatAttachment,
   type ChatMessage,
+  type PageNavigationResolution,
   type PersonalizationSettings,
   type RetrievedChunk,
   type RightClickContext,
@@ -32,7 +35,7 @@ import type { AssistantRepository } from '../../core/history/historyStore.ts';
 import type { OrgCreditStore } from '../../core/credits/creditStore.ts';
 import { getRegisteredKitAdapter } from '../auth.ts';
 import type { ServerConfig } from '../config.ts';
-import type { ToolRegistry } from '../tools/registry.ts';
+import { resolveAppNavigationForUser, type ToolRegistry } from '../tools/registry.ts';
 import { buildContextualFollowUpChips } from '../chips/suggestionChips.ts';
 import { resolveDeterministicDatabaseQuery } from '../db/deterministicQueryResolver.ts';
 import { ensureAdapterKnowledgeIngested } from '../rag/ensureIngested.ts';
@@ -136,7 +139,7 @@ function buildAdapterSystemPrompt(params: {
     langInstr,
     contextBlock,
     docsBlock,
-    'Always use registered tools (query_entities, lookup_entity, export_data, start_guide, or custom tools) to read or modify real data rather than guessing.',
+    'Always use registered tools (navigate_to_page, query_entities, lookup_entity, export_data, start_guide, or custom tools) to navigate pages, read or modify real data rather than guessing. When the user asks to open or go to a page, call navigate_to_page so the app navigates directly or offers matching suggested pages.',
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -268,6 +271,132 @@ export async function runChatAgent(params: {
   });
 
   const activeScope: AccessScope = scope || { role: 'PUBLIC', userId };
+  const activeRoutePath =
+    context?.routePath || (typeof appState?.pathname === 'string' ? appState.pathname : '/');
+
+  // Deterministic pre-LLM page navigation fast-path: handles "go to <page>", duplicate/ambiguous pages,
+  // role-restricted checks, typos via Fuse, and suggested-pages cards even offline or on Free keys.
+  const domRoutesFromState = Array.isArray(appState?.availableRoutes)
+    ? (appState.availableRoutes as Array<{ route: string; label: string; description?: string }>)
+    : [];
+  const { permittedPages: navPermittedPages, restrictedPages: navRestrictedPages } =
+    buildRoleScopedPageCatalog({
+      adapterPages: adapter?.pages,
+      featureMap: adapter?.featureMap,
+      domRoutes: domRoutesFromState,
+      userRole: String(activeScope.canonicalRole || activeScope.role || 'PUBLIC'),
+    });
+
+  if (
+    (!attachments || attachments.length === 0) &&
+    (navPermittedPages.length > 0 || navRestrictedPages.length > 0)
+  ) {
+    const navIntent = parseNavigationIntent(latestQuestion, [
+      ...navPermittedPages,
+      ...navRestrictedPages,
+    ]);
+    if (navIntent) {
+      const navResolution = resolveAppNavigationForUser({
+        query: latestQuestion,
+        appId: profile.appId,
+        scope: activeScope,
+        appState,
+        contextRoute: activeRoutePath,
+      });
+
+      emit({
+        type: 'tool_call',
+        toolName: 'navigate_to_page',
+        risk: 'read',
+        args: { query: navIntent.targetQuery },
+        status: navResolution.status === 'forbidden' ? 'failed' : 'completed',
+        summary: navResolution.message,
+      });
+
+      if (navResolution.status === 'navigate' && navResolution.targetRoute) {
+        emit({
+          type: 'ui_action',
+          actionId: `nav_${crypto.randomUUID().slice(0, 8)}`,
+          action: 'navigate',
+          route: navResolution.targetRoute,
+          label: navResolution.targetLabel || navResolution.targetRoute,
+          appCommand: {
+            command: 'NAVIGATE',
+            payload: { route: navResolution.targetRoute },
+          },
+        });
+      } else if (navResolution.status === 'history_back') {
+        emit({
+          type: 'ui_action',
+          actionId: `nav_back_${crypto.randomUUID().slice(0, 8)}`,
+          action: 'go_back',
+          label: 'Previous Page',
+          appCommand: {
+            command: 'GO_BACK',
+            payload: {},
+          },
+        });
+      }
+
+      if (navResolution.suggestedPages.length > 0) {
+        emit({
+          type: 'suggested_pages',
+          status: navResolution.status,
+          question: navResolution.question,
+          pages: navResolution.suggestedPages,
+          postNavTask: navResolution.postNavTask,
+        });
+      }
+
+      const replyText =
+        navResolution.postNavTask && navResolution.status === 'navigate'
+          ? `${navResolution.message}\n\nNext step: click **"Guide: ${navResolution.postNavTask}"** below if you want me to highlight it on this screen.`
+          : navResolution.message;
+
+      emit({ type: 'token', delta: replyText });
+
+      const effectiveRoute = navResolution.targetRoute || activeRoutePath;
+      const navChips = buildContextualFollowUpChips({
+        question: latestQuestion,
+        scope: activeScope,
+        appId: profile.appId,
+        pathname: effectiveRoute,
+        retrievedChunks: [],
+        recentActivity: getUserRecentActivity(profile.appId, activeScope, userId),
+        lang,
+      });
+      if (navResolution.postNavTask) {
+        navChips.unshift({
+          id: 'post-nav-guide',
+          label: `Guide: ${navResolution.postNavTask}`.slice(0, 48),
+          prompt: `Guide me to ${navResolution.postNavTask}`,
+        });
+      }
+      if (navChips.length > 0) {
+        emit({ type: 'follow_up_chips', chips: navChips.slice(0, 3) });
+      }
+
+      const latencyMs = Date.now() - startedAt;
+      emit({
+        type: 'done',
+        refusal: navResolution.status === 'forbidden',
+        model: 'navigation-resolver',
+        provider: 'fuse-navigator',
+        latencyMs,
+        sources: [],
+      });
+
+      return {
+        fullText: replyText,
+        refusal: navResolution.status === 'forbidden',
+        modelUsed: 'navigation-resolver',
+        model: 'navigation-resolver',
+        provider: 'fuse-navigator',
+        latencyMs,
+        sources: [],
+      };
+    }
+  }
 
   // Deterministic live DB lookup / Super Admin analytics / strict role-isolation check
   const dbResolution = await resolveDeterministicDatabaseQuery({
@@ -497,6 +626,22 @@ export async function runChatAgent(params: {
 
         if (execRes.exportFile) {
           emit({ type: 'export_file', exportFile: execRes.exportFile });
+        }
+        if (execRes.uiAction) {
+          emit({
+            type: 'ui_action',
+            actionId: `ui_${crypto.randomUUID().slice(0, 8)}`,
+            ...execRes.uiAction,
+          });
+        }
+        if (execRes.navigation && execRes.navigation.suggestedPages.length > 0) {
+          emit({
+            type: 'suggested_pages',
+            status: execRes.navigation.status,
+            question: execRes.navigation.question,
+            pages: execRes.navigation.suggestedPages,
+            postNavTask: execRes.navigation.postNavTask,
+          });
         }
         if (tool.name === 'start_guide' && execRes.ok && (execRes.data as any)?.guideId) {
           emit({ type: 'start_guide', guideId: String((execRes.data as any).guideId) });

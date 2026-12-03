@@ -6,4 +6,5 @@ export * from './GuideEngine.ts';
 export * from './pageMap.ts';
 export * from './GuideCursor.tsx';
 export * from './guidePositioning.ts';
+export * from './driverSpotlight.ts';
 

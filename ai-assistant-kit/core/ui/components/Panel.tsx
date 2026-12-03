@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Compass,
   Crosshair,
   History,
   Maximize2,
@@ -25,6 +26,7 @@ export interface PanelProps {
   onToggleInspect?: () => void;
   onOpenHistory?: () => void;
   onOpenPersonalize?: () => void;
+  onOpenPages?: () => void;
   onNewChat?: () => void;
   onEffectiveWidthChange?: (width: number) => void;
   onClose: () => void;
@@ -44,6 +46,7 @@ export function Panel({
   onToggleInspect,
   onOpenHistory,
   onOpenPersonalize,
+  onOpenPages,
   onNewChat,
   onEffectiveWidthChange,
   onClose,
@@ -215,6 +218,20 @@ export function Panel({
                 </span>
               </button>
             )
+          )}
+
+          {onOpenPages && (
+            <button
+              type="button"
+              data-testid="header-pages-btn"
+              data-ai-id="assistant-pages-btn"
+              aria-label="Browse & jump to pages"
+              title="Browse pages (⌘K)"
+              className="aia-ghost-btn"
+              onClick={onOpenPages}
+            >
+              <Compass size={16} />
+            </button>
           )}
 
           <button
