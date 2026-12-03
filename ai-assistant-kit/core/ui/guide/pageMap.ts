@@ -165,6 +165,37 @@ export interface GetPageMapOptions {
  * Scans ONLY visible interactive elements and outputs compact JSON with:
  * { id, tag, type, label, hasValue, currentRoute, sensitive? }
  */
+const EXCLUDED_CHROME_LABEL_REGEX = /^(?:breadcrumbs?|skip\s+to\b|collapse\s+sidebar|expand\s+sidebar|toggle\s+navigation)$/i;
+
+function detectDomRegion(el: Element): PageMapElement['region'] {
+  if (el.closest('[role="dialog"], [aria-modal="true"], dialog')) return 'dialog';
+  if (el.closest('header, [role="banner"]')) return 'header';
+  if (el.closest('aside, [role="navigation"], nav')) return 'nav';
+  if (el.closest('main, [role="main"]')) return 'main';
+  return 'other';
+}
+
+function isBreadcrumbOrChromeWrapper(el: Element, ignoreLayoutRects = false): boolean {
+  if (el.closest('[aria-label*="breadcrumb" i], [class*="breadcrumb" i], [data-testid*="breadcrumb" i]')) {
+    return true;
+  }
+  const aria = (el.getAttribute('aria-label') || '').trim();
+  if (EXCLUDED_CHROME_LABEL_REGEX.test(aria)) return true;
+
+  if (!ignoreLayoutRects && typeof window !== 'undefined' && typeof el.getBoundingClientRect === 'function') {
+    const hasExplicitGuideId =
+      el.hasAttribute('data-ai-id') || el.hasAttribute('data-guide-id');
+    if (!hasExplicitGuideId) {
+      const rect = el.getBoundingClientRect();
+      // Ignore giant layout wrapper clickable containers (>65% viewport width & tall)
+      if (rect.width > window.innerWidth * 0.65 && rect.height > 120) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function getPageMap(options: GetPageMapOptions = {}): PageMapElement[] {
   if (typeof document === 'undefined' && !options.root) return [];
 
@@ -176,11 +207,19 @@ export function getPageMap(options: GetPageMapOptions = {}): PageMapElement[] {
 
   const nodes = Array.from(root.querySelectorAll(INTERACTIVE_SELECTOR));
   const seenIds = new Set<string>();
-  const result: PageMapElement[] = [];
+  const regionPriority: Record<NonNullable<PageMapElement['region']>, number> = {
+    dialog: 0,
+    main: 1,
+    other: 2,
+    header: 3,
+    nav: 4,
+  };
+  const prioritized: Array<{ el: PageMapElement; priority: number; idx: number }> = [];
 
   for (let i = 0; i < nodes.length; i++) {
     const el = nodes[i]!;
     if (!isElementVisible(el, options.ignoreLayoutRects)) continue;
+    if (isBreadcrumbOrChromeWrapper(el, options.ignoreLayoutRects)) continue;
 
     const tag = el.tagName.toLowerCase();
     const explicitId =
@@ -190,6 +229,9 @@ export function getPageMap(options: GetPageMapOptions = {}): PageMapElement[] {
       '';
 
     const label = getElementLabel(el);
+    if (EXCLUDED_CHROME_LABEL_REGEX.test(label.trim())) continue;
+
+    const region = detectDomRegion(el);
     let id = explicitId || slugifyId(label || el.getAttribute('href') || tag, tag, i);
 
     if (seenIds.has(id)) {
@@ -200,20 +242,24 @@ export function getPageMap(options: GetPageMapOptions = {}): PageMapElement[] {
     seenIds.add(id);
 
     const sensitive = isSensitiveDomElement(el);
-    result.push({
-      id,
-      tag,
-      type: getElementType(el),
-      label,
-      hasValue: getElementHasValue(el),
-      currentRoute,
-      ...(sensitive ? { sensitive: true } : {}),
+    prioritized.push({
+      priority: regionPriority[region || 'other'],
+      idx: i,
+      el: {
+        id,
+        tag,
+        type: getElementType(el),
+        label,
+        hasValue: getElementHasValue(el),
+        currentRoute,
+        region,
+        ...(sensitive ? { sensitive: true } : {}),
+      },
     });
-
-    if (result.length >= maxElements) break;
   }
 
-  return result;
+  prioritized.sort((a, b) => a.priority - b.priority || a.idx - b.idx);
+  return prioritized.slice(0, maxElements).map((item) => item.el);
 }
 
 /**

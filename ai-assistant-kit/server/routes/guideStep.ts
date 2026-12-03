@@ -71,6 +71,152 @@ export function parseGuideJsonResponse(rawText: string): Record<string, unknown>
   }
 }
 
+function normalizeRouteForMatch(route?: string): string {
+  const clean = (route || '').split('?')[0].split('#')[0].trim().replace(/\/+$/, '');
+  return clean || '/';
+}
+
+function routeMatchesCurrent(pattern: string | undefined, currentRoute: string): boolean {
+  if (!pattern) return false;
+  const pNorm = normalizeRouteForMatch(pattern);
+  const cNorm = normalizeRouteForMatch(currentRoute);
+  if (pNorm === cNorm) return true;
+  if (pNorm !== '/' && cNorm.startsWith(`${pNorm}/`)) return true;
+  if (pNorm.includes(':')) {
+    const escaped = pNorm
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/:[^/]+/g, '[^/]+');
+    return new RegExp(`^${escaped}$`, 'i').test(cNorm);
+  }
+  return false;
+}
+
+function isRejectedGuideTarget(
+  targetEl: PageMapElement | undefined,
+  goal: string,
+  currentRoute: string,
+  wantsDemo: boolean
+): boolean {
+  if (!targetEl) return false;
+  const targetHay = `${targetEl.id} ${targetEl.label}`.trim();
+
+  if (!wantsDemo && /\bdemo\b|try-demo|sample-account|quick-demo/i.test(targetHay)) {
+    return true;
+  }
+
+  // Always block breadcrumbs and sidebar collapse toggles
+  if (/\bbreadcrumbs?\b|(collapse|expand|toggle)[-_ ]sidebar/i.test(targetHay)) {
+    return true;
+  }
+
+  // Block global header search unless the user is purely asking to search/find/filter (and not export/download/etc.)
+  const lowerGoal = goal.toLowerCase();
+  const wantsPureSearch =
+    /\b(search|find|lookup|look up|filter)\b/i.test(lowerGoal) &&
+    !/\b(download|export|pdf|excel|xlsx|csv|print|report|statement|receipt|import|create|add|edit|delete|pay)\b/i.test(
+      lowerGoal
+    );
+  const isHeaderSearch =
+    (targetEl.region === 'header' || /^global[-_]?search|header[-_]?search/i.test(targetEl.id)) &&
+    /\b(search|find|lookup|submit)\b/i.test(targetHay);
+  if (isHeaderSearch && !wantsPureSearch) {
+    return true;
+  }
+
+  // Block sidebar/nav link that points to the page the user is already viewing
+  const lastSeg = normalizeRouteForMatch(currentRoute)
+    .split('/')
+    .filter(Boolean)
+    .pop()
+    ?.toLowerCase()
+    .replace(/[-_]+/g, ' ');
+  if (
+    lastSeg &&
+    lastSeg.length >= 3 &&
+    (targetEl.region === 'nav' || (targetEl.tag === 'a' && targetEl.region !== 'main' && targetEl.region !== 'dialog'))
+  ) {
+    const normLabel = targetEl.label.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    const normId = targetEl.id.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (
+      normLabel === lastSeg ||
+      normLabel.startsWith(`${lastSeg} `) ||
+      normId === lastSeg ||
+      normId === `nav ${lastSeg}` ||
+      normId.endsWith(` ${lastSeg}`)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function extractCurrentPageGuideHint(
+  adapter: ReturnType<typeof getRegisteredKitAdapter>,
+  currentRoute: string,
+  goal: string
+): string | undefined {
+  if (!adapter) return undefined;
+  const parts: string[] = [];
+
+  const matchedPage = (adapter.pages || []).find(
+    (p) =>
+      routeMatchesCurrent(p.route, currentRoute) ||
+      p.routePatterns?.some((pat) => routeMatchesCurrent(pat, currentRoute))
+  );
+  if (matchedPage) {
+    const how = matchedPage.howToUse?.slice(0, 2).join(' -> ');
+    const acts = matchedPage.actions
+      ?.slice(0, 4)
+      .map((a) => a.label)
+      .filter(Boolean)
+      .join(', ');
+    const pageSummary = [
+      matchedPage.pageName,
+      matchedPage.description,
+      matchedPage.whereLocated ? `Location: ${matchedPage.whereLocated}` : '',
+      how ? `Steps: ${how}` : '',
+      acts ? `Actions: ${acts}` : '',
+    ]
+      .filter(Boolean)
+      .join('. ');
+    if (pageSummary) parts.push(pageSummary);
+  }
+
+  const goalTerms = goal
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+  const matchedFeatures = (adapter.featureMap || []).filter((f) => {
+    if (routeMatchesCurrent(f.route, currentRoute)) return true;
+    const hay = `${f.title} ${f.what}`.toLowerCase();
+    return goalTerms.some((t) => hay.includes(t));
+  });
+  if (matchedFeatures.length > 0) {
+    const topFeat = matchedFeatures[0];
+    const featText = `${topFeat.title} (${topFeat.where}): ${topFeat.howToUse?.slice(0, 2).join(' -> ') || topFeat.what}`;
+    parts.push(featText);
+  }
+
+  const matchedFlow = (adapter.guideFlows || []).find((flow) => {
+    const onRoute = flow.steps?.some((s) => routeMatchesCurrent(s.route, currentRoute));
+    if (!onRoute) return false;
+    const flowHay = `${flow.title} ${(flow.triggerPhrases || []).join(' ')}`.toLowerCase();
+    return goalTerms.some((t) => flowHay.includes(t));
+  });
+  if (matchedFlow) {
+    const routeSteps = matchedFlow.steps
+      .filter((s) => routeMatchesCurrent(s.route, currentRoute))
+      .slice(0, 2)
+      .map((s) => s.instructionEn)
+      .join(' -> ');
+    if (routeSteps) parts.push(`Flow ${matchedFlow.title}: ${routeSteps}`);
+  }
+
+  if (parts.length === 0) return undefined;
+  return parts.join(' | ').slice(0, 320);
+}
+
 function buildCompactGuideUserJson(params: {
   goal: string;
   previousStepSummary: string;
@@ -82,6 +228,7 @@ function buildCompactGuideUserJson(params: {
   preferredRoute?: string;
   availableRoutes?: AvailableRouteHint[];
   appContext?: string;
+  pageGuideHint?: string;
 }): string {
   const compactElements = params.pageMap.slice(0, 60).map((el) => ({
     id: el.id,
@@ -89,6 +236,7 @@ function buildCompactGuideUserJson(params: {
     type: el.type,
     label: el.label,
     hasValue: el.hasValue,
+    ...(el.region ? { region: el.region } : {}),
     ...(el.sensitive ? { sensitive: true } : {}),
   }));
 
@@ -117,6 +265,9 @@ function buildCompactGuideUserJson(params: {
   if (params.availableRoutes && params.availableRoutes.length > 0) {
     userPayload.routes = params.availableRoutes.slice(0, 25);
   }
+  if (params.pageGuideHint) {
+    userPayload.pageHint = params.pageGuideHint.slice(0, 320);
+  }
   if (params.appContext) {
     userPayload.ctx = params.appContext.slice(0, 240);
   }
@@ -140,6 +291,7 @@ export function buildOpenRouterGuidePayload(params: {
   preferredRoute?: string;
   availableRoutes?: AvailableRouteHint[];
   appContext?: string;
+  pageGuideHint?: string;
 }): OpenRouterGuidePayload {
   return {
     models: [...OPENROUTER_GUIDE_MODELS],
@@ -173,6 +325,7 @@ export async function resolveGuideStepDecision(params: {
   troubleshootingContext?: GuideTroubleshootingContext;
   userRole?: string;
   routeMetadata?: GuideRouteMetaHint[];
+  pageGuideHint?: string;
   openRouterApiKey?: string;
   geminiApiKey?: string;
   groqApiKey?: string;
@@ -195,6 +348,7 @@ export async function resolveGuideStepDecision(params: {
     troubleshootingContext,
     userRole,
     routeMetadata = [],
+    pageGuideHint,
     openRouterApiKey = '',
     geminiApiKey = '',
     groqApiKey = '',
@@ -295,47 +449,14 @@ export async function resolveGuideStepDecision(params: {
     };
   }
 
-  // Fast-path mid-guide form progression & verified completion (<1ms) so users never stall on "Finding next step..."
-  if (stepNumber >= 2) {
-    const fastCandidate = buildDeterministicGuideStep({
-      goal,
-      previousStepSummary,
-      pageMap,
-      stepNumber,
-      currentRoute,
-      confirmedPath,
-      preferredTargetId,
-      preferredRoute,
-      availableRoutes,
-    });
-    const targetEl = fastCandidate.targetId
-      ? pageMap.find((el) => el.id === fastCandidate.targetId)
-      : undefined;
-    const isInputStep =
-      fastCandidate.action === 'point_and_wait' &&
-      targetEl &&
-      ['input', 'select', 'textarea'].includes(targetEl.tag);
-    const isSubmitStep =
-      fastCandidate.action === 'point_and_wait' &&
-      targetEl &&
-      /(submit|save|create|confirm|pay|post|import)/i.test(`${targetEl.id} ${targetEl.label}`);
-
-    if (fastCandidate.action === 'complete' || isInputStep || isSubmitStep) {
-      return {
-        ...fastCandidate,
-        provider: 'deterministic-fast-path',
-      };
-    }
-  }
-
-  // Fast-path: When user clicked a route clarification option (e.g. Reports -> /reports),
-  // navigate directly in <1ms without waiting for multiple LLM network roundtrips.
+  // Fast-path: When user clicked a route clarification option (e.g. Statements -> /statements),
+  // navigate directly in <1ms before scanning destination workspace controls.
   if (
     stepNumber === 1 &&
     confirmedPath &&
     preferredRoute &&
     preferredRoute.trim() &&
-    preferredRoute.trim().replace(/\/+$/, '') !== currentRoute.trim().replace(/\/+$/, '')
+    normalizeRouteForMatch(preferredRoute) !== normalizeRouteForMatch(currentRoute)
   ) {
     return {
       ...buildDeterministicGuideStep({
@@ -378,6 +499,47 @@ export async function resolveGuideStepDecision(params: {
     };
   }
 
+  // Fast-path mid-guide & post-clarification <main>/<dialog> actions (<1ms) so users never stall on "Finding next step..."
+  if (stepNumber >= 2 || confirmedPath) {
+    const fastCandidate = buildDeterministicGuideStep({
+      goal,
+      previousStepSummary,
+      pageMap,
+      stepNumber,
+      currentRoute,
+      confirmedPath,
+      preferredTargetId,
+      preferredRoute,
+      availableRoutes,
+    });
+    const targetEl = fastCandidate.targetId
+      ? pageMap.find((el) => el.id === fastCandidate.targetId)
+      : undefined;
+    const isAllowedWorkspaceTarget =
+      Boolean(targetEl) &&
+      targetEl!.region !== 'header' &&
+      targetEl!.region !== 'nav' &&
+      !isRejectedGuideTarget(targetEl, goal, currentRoute, wantsDemo);
+    const isInputStep =
+      fastCandidate.action === 'point_and_wait' &&
+      isAllowedWorkspaceTarget &&
+      ['input', 'select', 'textarea'].includes(targetEl!.tag);
+    const isActionStep =
+      fastCandidate.action === 'point_and_wait' &&
+      isAllowedWorkspaceTarget &&
+      (targetEl!.region === 'dialog' ||
+        /(submit|save|create|confirm|pay|post|import|export|download|csv|excel|xlsx|pdf|print|generate|receipt|statement|filter|apply|continue|next|done|view)/i.test(
+          `${targetEl!.id} ${targetEl!.label}`
+        ));
+
+    if ((fastCandidate.action === 'complete' && stepNumber >= 2) || isInputStep || isActionStep) {
+      return {
+        ...fastCandidate,
+        provider: 'deterministic-fast-path',
+      };
+    }
+  }
+
   const finalizeParsedDecision = (
     parsed: Record<string, unknown>,
     providerName: string
@@ -388,26 +550,30 @@ export async function resolveGuideStepDecision(params: {
       currentRoute,
     });
 
-    // Block LLM from picking a demo button unless the user explicitly asked for a demo
-    if (!wantsDemo && safe.targetId) {
-      const targetEl = pageMap.find((el) => el.id === safe.targetId);
-      const targetHay = `${safe.targetId} ${targetEl?.label || ''}`;
-      if (/\bdemo\b|try-demo|sample-account|quick-demo/i.test(targetHay)) {
-        return {
-          ...buildDeterministicGuideStep({
-            goal,
-            previousStepSummary,
-            pageMap,
-            stepNumber,
-            currentRoute,
-            confirmedPath,
-            preferredTargetId,
-            preferredRoute,
-            availableRoutes,
-          }),
-          provider: `${providerName}:filtered`,
-        };
-      }
+    // Block LLM from picking demo controls (unasked), breadcrumbs, global header search on non-search goals,
+    // or sidebar nav links that point to the page the user is already viewing
+    const targetEl = safe.targetId
+      ? pageMap.find((el) => el.id === safe.targetId)
+      : undefined;
+    const isCircularNav =
+      safe.action === 'navigate' &&
+      normalizeRouteForMatch(safe.route) === normalizeRouteForMatch(currentRoute);
+
+    if (isCircularNav || isRejectedGuideTarget(targetEl, goal, currentRoute, wantsDemo)) {
+      return {
+        ...buildDeterministicGuideStep({
+          goal,
+          previousStepSummary,
+          pageMap,
+          stepNumber,
+          currentRoute,
+          confirmedPath,
+          preferredTargetId,
+          preferredRoute,
+          availableRoutes,
+        }),
+        provider: `${providerName}:filtered`,
+      };
     }
 
     // Enforce crisp localClarify when a clear sibling cluster exists and LLM either guessed one or got confused by typos
@@ -458,6 +624,7 @@ export async function resolveGuideStepDecision(params: {
       preferredRoute,
       availableRoutes,
       appContext,
+      pageGuideHint,
     });
 
     const tryOpenRouterModels = async (modelsList: string[], budgetMs: number): Promise<GuideStepResponse | null> => {
@@ -523,7 +690,7 @@ export async function resolveGuideStepDecision(params: {
           },
         },
       });
-      const userJson = buildCompactGuideUserJson({
+      const geminiUserJson = buildCompactGuideUserJson({
         goal,
         previousStepSummary,
         currentRoute,
@@ -534,6 +701,7 @@ export async function resolveGuideStepDecision(params: {
         preferredRoute,
         availableRoutes,
         appContext,
+        pageGuideHint,
       });
 
       const budgetMs = Math.max(700, Math.min(2500, remainingBudgetMs()));
@@ -548,7 +716,7 @@ export async function resolveGuideStepDecision(params: {
           contents: [
             {
               role: 'user',
-              parts: [{ text: userJson }],
+              parts: [{ text: geminiUserJson }],
             },
           ],
           config: {
@@ -580,7 +748,7 @@ export async function resolveGuideStepDecision(params: {
       Math.max(600, Math.min(2200, remainingBudgetMs()))
     );
     try {
-      const userJson = buildCompactGuideUserJson({
+      const groqUserJson = buildCompactGuideUserJson({
         goal,
         previousStepSummary,
         currentRoute,
@@ -591,6 +759,7 @@ export async function resolveGuideStepDecision(params: {
         preferredRoute,
         availableRoutes,
         appContext,
+        pageGuideHint,
       });
 
       const res = await fetchImpl('https://api.groq.com/openai/v1/chat/completions', {
@@ -606,7 +775,7 @@ export async function resolveGuideStepDecision(params: {
           max_tokens: allowClarify ? 360 : 180,
           messages: [
             { role: 'system', content: GUIDE_SYSTEM_PROMPT },
-            { role: 'user', content: userJson },
+            { role: 'user', content: groqUserJson },
           ],
         }),
         signal: controller.signal,
@@ -732,6 +901,7 @@ export function createGuideStepRouter({ cfg, creditStore, fetchImpl }: GuideStep
         category: p.category,
         description: p.description || p.pageName,
       }));
+      const pageGuideHint = extractCurrentPageGuideHint(adapter, currentRoute, goal);
 
       const decision = await resolveGuideStepDecision({
         goal,
@@ -749,6 +919,7 @@ export function createGuideStepRouter({ cfg, creditStore, fetchImpl }: GuideStep
         troubleshootingContext,
         userRole: String(scope.canonicalRole || scope.role || 'PUBLIC'),
         routeMetadata,
+        pageGuideHint,
         openRouterApiKey: cfg.openRouterApiKey,
         geminiApiKey: cfg.geminiApiKey,
         groqApiKey: cfg.groqApiKey,

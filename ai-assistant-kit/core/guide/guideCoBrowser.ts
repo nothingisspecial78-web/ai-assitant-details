@@ -32,12 +32,13 @@ export const OPENROUTER_FREE_GUIDE_MODELS = [
  */
 export const GUIDE_SYSTEM_PROMPT = `You are a concise DOM co-browsing guide. Pick ONE step toward the user's goal using ONLY provided pageMap and routes.
 Reply ONLY with valid JSON:
-{"action":"navigate"|"point_and_wait"|"click_safe"|"complete"|"clarify","targetId":"str","route":"str","totalSteps":int,"tip":"max 12 words","question":"if clarify","options":[{"id":"str","label":"str","description":"short hint","refinedGoal":"str","targetId":"str","route":"str"}]}
+{"action":"navigate"|"point_and_wait"|"click_safe"|"complete"|"clarify","targetId":"str","route":"str","totalSteps":int,"tip":"max 14 words","question":"if clarify","options":[{"id":"str","label":"str","description":"short hint","refinedGoal":"str","targetId":"str","route":"str"}]}
 Rules:
 1. Step=1 & confirmedPath=false: if 2+ tasks, login roles, tabs, or routes fit, return action="clarify" with 2-5 options.
 2. Otherwise use ONLY: navigate, point_and_wait, click_safe, complete. Set totalSteps to exact required steps (skip optional fields, 1-10).
-3. NEVER auto-click sensitive:true, demo buttons (unless asked), or inputs; use point_and_wait.
-4. Never invent targetId/route. Return "complete" as soon as the task is done.`;
+3. ALWAYS prioritize controls with region="dialog" or region="main" matching the intent (e.g. Export/Download/Form). IGNORE header search bars (unless searching), breadcrumbs, and sidebar nav links for currentRoute.
+4. NEVER auto-click sensitive:true, demo buttons (unless asked), or inputs; use point_and_wait.
+5. Never invent targetId/route. Return "complete" as soon as the task is done.`;
 
 export function estimateApproxTokens(text: string): number {
   const words = text.trim().split(/\s+/).filter(Boolean).length;
@@ -106,7 +107,7 @@ function isNoiseControl(el: PageMapElement, allowLogout = false): boolean {
   if (allowLogout && /\b(logout|sign\s*out|signout)\b/i.test(text)) {
     return false;
   }
-  return /\b(cancel|close|dismiss|back|prev|previous|next|logout|sign\s*out|signout|toggle|theme|aesthetic|forgot|copy|clear)\b/i.test(
+  return /\b(cancel|close|dismiss|back|prev|previous|next|logout|sign\s*out|signout|toggle|theme|aesthetic|forgot|copy|clear|breadcrumbs?|collapse[- ]sidebar|expand[- ]sidebar|notifications?)\b/i.test(
     text
   );
 }
@@ -356,9 +357,11 @@ const STOP_WORDS = new Set([
 const GENERIC_INTENT_CLUSTERS: Record<string, string[]> = {
   signin: ['login', 'signin', 'auth', 'authenticate', 'sign-in', 'log-in'],
   signup: ['signup', 'register', 'registration', 'sign-up', 'onboard'],
-  export: ['export', 'download', 'report', 'statement', 'print'],
+  export: ['export', 'download', 'report', 'reports', 'statement', 'statements', 'print', 'csv', 'excel', 'xlsx', 'pdf', 'docx', 'sheet'],
   import: ['import', 'upload', 'bulk', 'batch', 'spreadsheet'],
   payment: ['pay', 'payment', 'checkout', 'billing', 'transaction', 'invoice'],
+  search: ['search', 'find', 'lookup', 'directory', 'query', 'locate'],
+  perRecord: ['student', 'students', 'individual', 'each', 'member', 'members', 'user', 'users', 'person', 'account'],
   recover: ['forgot', 'reset', 'recover', 'password'],
   settings: ['settings', 'preferences', 'profile', 'account'],
 };
@@ -415,16 +418,92 @@ function extractGoalKeywords(goal: string): string[] {
   return normalizePhraseTokens(goal);
 }
 
-function scoreElement(el: PageMapElement, keywords: string[], wantsDemo = false): number {
+function isCurrentRouteNavControl(el: PageMapElement, currentRoute?: string): boolean {
+  if (!currentRoute) return false;
+  const normRoute = currentRoute.toLowerCase().replace(/\/+$/, '');
+  const slug = normRoute.split('/').filter(Boolean).pop() || '';
+  if (!slug) return false;
+  const isNavLink =
+    el.region === 'nav' ||
+    ((el.tag === 'a' || el.type === 'link') &&
+      /^(?:nav-|a-|mobile-nav-|sidebar-)/.test(el.id.toLowerCase()));
+  if (!isNavLink) return false;
+  const labelClean = el.label.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const slugClean = slug.replace(/[^a-z0-9]+/g, '');
+  return labelClean === slugClean || el.id.toLowerCase().includes(slug);
+}
+
+function isGlobalHeaderSearchControl(el: PageMapElement): boolean {
+  const isHeaderLike =
+    el.region === 'header' || /^(?:header-|global-|topbar-)/.test(el.id.toLowerCase());
+  if (!isHeaderLike) return false;
+  return /\bsearch\b/i.test(`${el.id} ${el.label} ${el.type}`);
+}
+
+interface ScoreElementOptions {
+  expandedTokens?: Set<string>;
+  intents?: Set<string>;
+  currentRoute?: string;
+  goal?: string;
+}
+
+function scoreElement(
+  el: PageMapElement,
+  keywords: string[],
+  wantsDemo = false,
+  opts: ScoreElementOptions = {}
+): number {
   if (!wantsDemo && isDemoControl(el)) return 0;
+  if (isNoiseControl(el, false)) return 0;
+  if (isCurrentRouteNavControl(el, opts.currentRoute)) return 0;
+
   const hay = `${el.id} ${el.label} ${el.type}`.toLowerCase();
+  const elTokens = new Set(normalizePhraseTokens(`${el.id} ${el.label}`));
+  const goalWantsSearch = Boolean(
+    opts.intents?.has('search') && !opts.intents?.has('export')
+  );
+
+  if (isGlobalHeaderSearchControl(el) && !goalWantsSearch) {
+    return 0;
+  }
+
   let score = wantsDemo && isDemoControl(el) ? 5 : 0;
+  let intentHit = false;
+
   for (const kw of keywords) {
-    if (hay.includes(kw)) {
+    if (hay.includes(kw) || elTokens.has(kw)) {
+      intentHit = true;
       score += el.id.toLowerCase().includes(kw) ? 4 : 3;
     }
   }
-  return score;
+
+  if (opts.expandedTokens) {
+    for (const tok of opts.expandedTokens) {
+      if (tok.length >= 3 && (elTokens.has(tok) || hay.includes(tok))) {
+        intentHit = true;
+        score += 3;
+      }
+    }
+  }
+
+  if (opts.intents?.has('export') && /\b(export|download|excel|xlsx|csv|pdf|print|statement)\b/i.test(hay)) {
+    intentHit = true;
+    score += 10;
+  }
+
+  if (!intentHit) return 0;
+
+  // Strongly prefer workspace (<main> / <dialog>) actions over global chrome (<header> / <nav>)
+  if (el.region === 'dialog') score += 7;
+  else if (el.region === 'main') score += 6;
+  else if (el.region === 'nav' || el.region === 'header') score -= 3;
+
+  // When goal seeks an export button/download action, prefer clickable buttons over text inputs
+  if (opts.intents?.has('export') && !isInputLikeElement(el)) {
+    score += 3;
+  }
+
+  return Math.max(0, score);
 }
 
 function extractStructuralPrefix(id: string): string {
@@ -830,17 +909,34 @@ export function detectAmbiguousGuidePaths(params: DetectAmbiguityParams): GuideS
   }
 
   const hasCurrentRouteControlGroup = resolvedControlGroup.length >= 2 || pageSectionTasks.length >= 2;
-  for (const r of matchingRoutes) {
+  const sortedMatchingRoutes = [...matchingRoutes].sort((a, b) => {
+    const scoreRouteChoice = (r: AvailableRouteHint): number => {
+      const text = `${r.route} ${r.label} ${r.description || ''}`.toLowerCase();
+      let s = 0;
+      if (intents.has('perRecord') && /\b(statement|statements|student|students|ledger|directory|individual|member|user)\b/.test(text)) {
+        s += 6;
+      }
+      if (intents.has('export') && /\b(statement|statements|report|reports|export)\b/.test(text)) {
+        s += 4;
+      }
+      return s;
+    };
+    return scoreRouteChoice(b) - scoreRouteChoice(a);
+  });
+
+  for (const r of sortedMatchingRoutes) {
     if (hasCurrentRouteControlGroup && r.route === currentRoute) continue;
     const label = r.label.trim().slice(0, 80);
     const norm = label.toLowerCase();
     if (!label || seenLabels.has(norm)) continue;
     seenLabels.add(norm);
+    const meta = routeMetaByPath.get(r.route.toLowerCase().replace(/\/+$/, '') || '/');
+    const richDesc = meta?.description || r.description;
     const slug = r.route.replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'route';
     rawOptions.push({
       id: `route-${slug}`,
       label,
-      description: r.route,
+      description: richDesc ? `${r.route} — ${richDesc}`.slice(0, 140) : r.route,
       refinedGoal: `${cleanGoal} via "${label}"`,
       route: r.route,
     });
@@ -1225,7 +1321,7 @@ export function buildDeterministicGuideStep(params: {
   const keywords = extractGoalKeywords(goal);
   const wantsDemo = /\b(demo|sample|preview|trial)\b/i.test(lowerGoal);
   const wantsLogout = /\b(log\s*out|logout|sign\s*out|signout)\b/i.test(lowerGoal);
-  const { intents } = expandGoalStems(goal);
+  const { expandedTokens, intents } = expandGoalStems(goal);
 
   const coreGoalForScope = lowerGoal.replace(/\b(?:using|via)\s+"[^"]*"/gi, ' ').trim();
   const hasPostLoginTask =
@@ -1351,7 +1447,15 @@ export function buildDeterministicGuideStep(params: {
   }
 
   const ranked = [...candidatePool]
-    .map((el) => ({ el, score: scoreElement(el, keywords, wantsDemo) }))
+    .map((el) => ({
+      el,
+      score: scoreElement(el, keywords, wantsDemo, {
+        expandedTokens,
+        intents,
+        currentRoute,
+        goal,
+      }),
+    }))
     .filter((item) => item.score > 0)
     .sort((a, b) => b.score - a.score);
 
@@ -1360,6 +1464,7 @@ export function buildDeterministicGuideStep(params: {
       isInputLikeElement(el) &&
       !el.hasValue &&
       !prevLower.includes(el.id.toLowerCase()) &&
+      !isGlobalHeaderSearchControl(el) &&
       !el.id.includes('search')
   );
 
@@ -1369,9 +1474,12 @@ export function buildDeterministicGuideStep(params: {
         isInputLikeElement(el) &&
         !el.hasValue &&
         !prevLower.includes(el.id.toLowerCase()) &&
+        !isGlobalHeaderSearchControl(el) &&
         !el.id.includes('search') &&
         !el.id.includes('filter') &&
-        (el.id.includes('drawer') ||
+        (el.region === 'dialog' ||
+          el.region === 'main' ||
+          el.id.includes('drawer') ||
           el.id.includes('dialog') ||
           el.id.includes('modal') ||
           el.id.includes('form') ||
@@ -1385,7 +1493,8 @@ export function buildDeterministicGuideStep(params: {
 
   if (
     unvisitedRequiredFormInputs.length > 0 &&
-    (prevLower.includes('clicked') || prevLower.includes('guided'))
+    (prevLower.includes('clicked') || prevLower.includes('guided')) &&
+    !intents.has('export')
   ) {
     const nextInput = unvisitedRequiredFormInputs[0]!;
     return finalize({
@@ -1403,10 +1512,13 @@ export function buildDeterministicGuideStep(params: {
 
   const visibleSubmitBtn = candidatePool.find(
     (el) =>
+      el.region !== 'header' &&
+      el.region !== 'nav' &&
+      (intents.has('search') || !/\bsearch\b/i.test(`${el.id} ${el.label}`)) &&
       (el.sensitive || el.type === 'submit') &&
       !isCancelOrClose(el) &&
       !prevLower.includes(el.id.toLowerCase()) &&
-      /(submit|save|create|confirm|pay|post|import)/i.test(`${el.id} ${el.label}`)
+      /(submit|save|create|confirm|pay|post|import|download|export)/i.test(`${el.id} ${el.label}`)
   );
 
   const dynamicRouteCandidates = availableRoutes
@@ -1489,7 +1601,17 @@ export function buildDeterministicGuideStep(params: {
       return finalize({
         action: 'point_and_wait',
         targetId: el.id,
-        tip: `Type in "${el.label || el.id}", then press Next.`,
+        tip: `Enter "${el.label || el.id}", then press Next.`,
+      });
+    }
+    if (intents.has('export') && /\b(export|download|excel|xlsx|csv|pdf)\b/i.test(`${el.id} ${el.label}`)) {
+      const isFormatChoice = /\b(excel|xlsx|csv|pdf|docx|word)\b/i.test(`${el.id} ${el.label}`);
+      return finalize({
+        action: 'point_and_wait',
+        targetId: el.id,
+        tip: isFormatChoice
+          ? `Click "${el.label || el.id}" to download your file.`
+          : `Click "${el.label || el.id}" to pick Excel, CSV, or PDF format.`,
       });
     }
     return finalize({

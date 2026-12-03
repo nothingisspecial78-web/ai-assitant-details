@@ -143,6 +143,7 @@ function mergeAvailableRoutes(
     merged.push({
       route: r.route.slice(0, 300),
       label: (r.label || r.route).slice(0, 100),
+      ...(r.description ? { description: r.description.slice(0, 160) } : {}),
     });
     if (merged.length >= 40) break;
   }
@@ -173,6 +174,7 @@ function sanitizePageMapForApi(items: PageMapElement[]): PageMapElement[] {
       label: (el.label || '').slice(0, 160),
       hasValue: Boolean(el.hasValue),
       currentRoute: (el.currentRoute || '/').slice(0, 300),
+      ...(el.region ? { region: el.region } : {}),
       ...(el.sensitive ? { sensitive: true } : {}),
     }));
 }

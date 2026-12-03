@@ -527,6 +527,7 @@ export type GuideClarificationOption = z.infer<typeof GuideClarificationOptionSc
 export const AvailableRouteHintSchema = z.object({
   route: z.string().min(1).max(300),
   label: z.string().min(1).max(100),
+  description: z.string().max(160).optional(),
 });
 
 export type AvailableRouteHint = z.infer<typeof AvailableRouteHintSchema>;
@@ -539,6 +540,7 @@ export const PageMapElementSchema = z.object({
   hasValue: z.boolean(),
   currentRoute: z.string().max(320),
   sensitive: z.boolean().optional(),
+  region: z.enum(['main', 'dialog', 'nav', 'header', 'other']).optional(),
 });
 
 export type PageMapElement = z.infer<typeof PageMapElementSchema>;
