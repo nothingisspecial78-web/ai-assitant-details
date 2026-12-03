@@ -9,8 +9,9 @@ A self-contained, app-agnostic **Universal AI Assistant Kit** that drops into **
 
 Equipped with an interactive Three.js 3D avatar guide (`Guide Mode`), strict server-side role scoping (`Default Deny`), multi-provider automatic failover (`OpenRouter -> Gemini -> Groq`) with circuit breakers, real-time SSE token streaming, multi-format spreadsheet import/export, and Razorpay monetization.
 
-> **For AI Coding Agents Integrating Into a New Web App:**  
-> Read this `README.md` AND [`02_KIT_INTEGRATION_SPEC.md`](02_KIT_INTEGRATION_SPEC.md) completely before writing code. Follow **Phase 0 (Full App & Database Discovery)** and **Quickstart (Steps 1–3)** below verbatim so the assistant has **live access to 100% of this app's database entities and understands every single feature and workflow**.
+> **For Users & AI Coding Agents Integrating Into a New Web App:**  
+> 1. **Start by reading [`INTEGRATION_PROMPT.md`](INTEGRATION_PROMPT.md)** (also bundled inside [`ai-assistant-kit/INTEGRATION_PROMPT.md`](ai-assistant-kit/INTEGRATION_PROMPT.md)) and feed its prompt to your AI coding agent.  
+> 2. Read this `README.md`, [`ai-assistant-kit/README.md`](ai-assistant-kit/README.md), and [`02_KIT_INTEGRATION_SPEC.md`](02_KIT_INTEGRATION_SPEC.md) completely before writing code. Following **Phase 0** ensures full codebase analysis, tier boundaries, Free/Paid API key checks, Supabase SQL setup, and 100% live database access.
 
 ---
 
@@ -45,6 +46,7 @@ Before writing `ai-assistant-kit/adapter/app.config.ts`, the integrating agent M
 ```
 .
 ├── README.md                      # Master integration manual (read this first)
+├── INTEGRATION_PROMPT.md          # Complete new-app AI integration prompt (start here when forking!)
 ├── ai-assistant-kit.zip           # Pre-packaged standalone archive (ready to unzip into ./ai-assistant-kit)
 ├── 01_KIT_PACKAGING_SPEC.md       # Packaging architecture specification
 ├── 02_KIT_INTEGRATION_SPEC.md     # Agent integration specification for new web apps (F01–F20)
@@ -55,11 +57,13 @@ Before writing `ai-assistant-kit/adapter/app.config.ts`, the integrating agent M
     ├── package-deps.json          # Exact open-source dependencies & versions
     ├── .env.example               # Server environment variable template (no secrets)
     ├── README.md                  # Kit technical guide
+    ├── INTEGRATION_PROMPT.md      # Bundled copy of the complete integration prompt
     ├── FEATURES.md                # F01–F20 feature matrix & acceptance tests
     ├── INTEGRATION_CHECKLIST.md   # Ordered verification checklist
-    ├── CHANGELOG.md               # Release notes (v1.0.1+)
+    ├── CHANGELOG.md               # Release notes (v1.0.3)
+    ├── scanner/                   # Static codebase feature, route, UI anchor & DB table scanner CLI
     ├── adapter/                   # Host app configuration (ONLY folder you customize)
-    │   ├── contract.ts            # 12-key TypeScript contract (defineAssistantAdapter / defineAssistantConfig)
+    │   ├── contract.ts            # 12-key TypeScript contract (+ supabase & featureMap support)
     │   ├── app.config.TEMPLATE.ts # Blank starter template for new web apps
     │   ├── app.config.ts          # Reference configuration example
     │   ├── entities/              # Database entity query/get/search & role scope predicates
@@ -77,31 +81,38 @@ Before writing `ai-assistant-kit/adapter/app.config.ts`, the integrating agent M
     │   ├── ui/                    # <AssistantWidget />, right-click menu, Panel, Composer, ExportCard, 3D Avatar
     │   ├── ui/utils/apiEndpoint.ts# URL normalizer (supports "", "/api", or "/api/assistant" cleanly)
     │   ├── engine/                # Conversation-scoped datasetState memory for follow-up exports
-    │   ├── providers/             # OpenRouter -> Gemini -> Groq sequential router + circuit breaker
+    │   ├── providers/             # OpenRouter (:free/Paid) -> Gemini -> Groq router + Hybrid BM25+Vector RAG
+    │   ├── rag/                   # Feature & workflow knowledge builder (What/Where/Who/How/Alternatives)
     │   ├── import-export/         # SheetJS, PapaParse, jsPDF (Unicode fonts), docx
     │   ├── guide/                 # Co-browser DOM guide planner, TTS voice & positioning
     │   ├── credits/               # Organization credit meter (100 free/mo) & atomic checkAndConsume
     │   ├── payments/              # Razorpay test-mode orders & HMAC-SHA256 verification
-    │   ├── security/              # Server-side AccessScope (JWT/session), sanitization, rate limiting
+    │   ├── security/              # Server-side AccessScope (JWT/sector/session), sanitization, rate limiting
     │   ├── history/               # Isolated per-user conversation persistence
     │   ├── usage/                 # Metering & security audit log
     │   └── i18n/                  # English & Malayalam UI & prompt localization
     ├── db/                        # PostgreSQL / Supabase migrations
-    │   ├── schema/tables.sql      # Conversation, message, audit, and chunk tables
+    │   ├── schema/tables.sql      # Conversation, message, audit, chunks & match_assistant_chunks_scoped RPC
     │   ├── migrations/001_billing_credits.sql # Credits, subscriptions & payment tables
     │   └── rules/security_policies.sql        # Row-Level Security (RLS) policies
     ├── server/                    # Self-contained drop-in backend
     │   ├── index.ts               # mountAssistantRouter, createAssistantServerRouter, createAssistantNextHandler
     │   ├── auth.ts                # Adapter registry & session/JWT middleware
     │   ├── config.ts              # Env config loader & secret-redacting Pino logger
-    │   ├── llm/agentLoop.ts       # Streaming SSE tool-calling loop
-    │   ├── tools/registry.ts      # query_entities, lookup_entity, export_data, start_guide + custom tools
+    │   ├── db/                    # Supabase OpenAPI introspector, scoped DB executor & deterministic lookup
+    │   ├── middleware/            # Supabase verified JWT & profile sector scope resolver
+    │   ├── rag/                   # Serverless-safe awaited knowledge ingestion (ensureIngested.ts)
+    │   ├── llm/agentLoop.ts       # Streaming SSE tool-calling loop with deterministic DB grounding
+    │   ├── tools/registry.ts      # query_entities, lookup_entity, query_platform_overview, export_data, start_guide
     │   ├── guides/guideService.ts # Role-scoped guide flow registry & fallback TTS
-    │   ├── chips/suggestionChips.ts # Strict max-3 role/page suggestion chip resolver
-    │   └── routes/                # chat, guideStep, guides, chips, billing, payments, upload, actions, transcribe
+    │   ├── chips/suggestionChips.ts # Context-aware 3 role/page/entity suggestion chips engine
+    │   └── routes/                # chat, guideStep, guides, chips, billing, payments, upload, actions, superAdmin
     └── tests/                     # Automated Node.js test suites (node --test)
         ├── role-matrix/
-        ├── provider-fallback/
+        ├── provider-fallback/     # Failover + Free & Paid API key resilience tests
+        ├── db-introspection/      # Super Admin Free/Premium, Sector Admin isolation & "Who is X" tests
+        ├── rag-hybrid/            # Hybrid BM25+Vector RAG, visibility gating & scanner tests
+        ├── guide-and-chips/       # Guide clarifier /admin/bugs exclusion & contextual chips tests
         ├── import-export/
         ├── guide/
         ├── credits-payments/
@@ -123,12 +134,12 @@ npm install @floating-ui/dom @google/genai @supabase/supabase-js clsx docx excel
 npm install -D @types/express @types/jsonwebtoken @types/multer @types/papaparse @types/three
 ```
 
-3. *(Optional, for persistent PostgreSQL / Supabase storage)* Run these SQL scripts in order:
-   - `ai-assistant-kit/db/schema/tables.sql`
-   - `ai-assistant-kit/db/migrations/001_billing_credits.sql`
-   - `ai-assistant-kit/db/rules/security_policies.sql`
+3. **Supabase PostgreSQL & pgvector Setup (Run Manually in Supabase SQL Editor OR via CLI/MCP):**
+   - `ai-assistant-kit/db/schema/tables.sql` (includes `assistant_chunks` + `match_assistant_chunks_scoped` pgvector RPC)
+   - `ai-assistant-kit/db/migrations/001_billing_credits.sql` (organization plans, credits & Razorpay payment tables)
+   - `ai-assistant-kit/db/rules/security_policies.sql` (Row-Level Security isolation policies)
 
-*(If Supabase env vars are omitted during local development, the kit automatically runs cleanly in in-memory mode.)*
+*(All 3 SQL scripts are included in the repository inside `ai-assistant-kit/db/`. Because PostgREST REST keys cannot run DDL directly, run them manually once in **Supabase Dashboard -> SQL Editor** unless your agent runs migrations via Supabase MCP/CLI. During local dev without Supabase, the kit runs cleanly in in-memory fallback mode.)*
 
 4. Create `.env` from [`ai-assistant-kit/.env.example`](ai-assistant-kit/.env.example) (server-side only — never expose API secrets to browser bundles).
 
