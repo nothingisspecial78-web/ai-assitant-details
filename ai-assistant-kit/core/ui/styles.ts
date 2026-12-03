@@ -484,6 +484,14 @@ export function ensureWidgetStyles(): void {
     body.aia-inspect-cursor *:not(.aia-root):not(.aia-root *) {
       cursor: crosshair !important;
     }
+    .aia-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483000;
+      background: rgba(15, 23, 42, 0.34);
+      backdrop-filter: blur(2px);
+      pointer-events: auto;
+    }
     .aia-avatar-dock {
       position: fixed;
       bottom: 20px;
@@ -496,6 +504,9 @@ export function ensureWidgetStyles(): void {
     }
     .aia-avatar-dock > * {
       pointer-events: auto;
+    }
+    .aia-avatar-dock.aia-dock-open > * {
+      pointer-events: none;
     }
     .aia-avatar-btn {
       display: flex;

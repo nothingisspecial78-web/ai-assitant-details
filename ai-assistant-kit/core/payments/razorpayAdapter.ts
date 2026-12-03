@@ -2,19 +2,19 @@ import type { BillingAdapter, CheckoutSession, PaymentVerificationPayload, PlanS
 import { DEFAULT_FREE_MONTHLY_CREDITS } from '../constants.ts';
 
 async function computeHmacSha256(secret: string, data: string): Promise<string> {
-  if (typeof window === 'undefined') {
-    const nodeCrypto = await import('node:crypto');
-    return nodeCrypto.createHmac('sha256', secret).update(data).digest('hex');
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error('Web Crypto SubtleCrypto API is unavailable for HMAC computation.');
   }
   const enc = new TextEncoder();
-  const key = await window.crypto.subtle.importKey(
+  const key = await subtle.importKey(
     'raw',
     enc.encode(secret),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign']
   );
-  const signatureBuffer = await window.crypto.subtle.sign('HMAC', key, enc.encode(data));
+  const signatureBuffer = await subtle.sign('HMAC', key, enc.encode(data));
   return Array.from(new Uint8Array(signatureBuffer))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');

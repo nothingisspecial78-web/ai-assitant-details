@@ -11,6 +11,8 @@ All notable changes to the AI Assistant Kit are documented in this file.
   - When duplicate or multiple closely matching pages exist (e.g., multiple Settings/Report pages), the assistant automatically asks the user **which page they want** instead of guessing blindly.
 - **Accessible `cmdk` Quick Page Switcher & `marked` Safe Markdown (`core/ui/components/PagePaletteDialog.tsx`, `MessageList.tsx`, `Panel.tsx`, `AssistantWidget.tsx`):**
   - Integrated **`cmdk`** (`Command.Dialog`) for instant grouped `⌘K` / header Pages palette search scoped to permitted pages, and replaced regex markdown splitting with **`marked.lexer`** rendering safe JSX with clickable internal route links.
+- **Strict Modal Background Isolation & Deliberate Close (`core/ui/components/Panel.tsx`, `AssistantWidget.tsx`, `styles.ts`):**
+  - Wrapped the AI Assistant panel in **`@radix-ui/react-dialog`** (`modal={true}`) with a full-viewport dimmed `.aia-modal-backdrop`, locking host background interaction, focus, and scrolling while the assistant modal is open; closes only when clicking outside the modal or clicking the Close button (never on `Escape` or mobile compact swipe).
 - **Library-Backed Search & Guide Spotlight (`core/providers/rag/bm25.ts`, `server/guides/guideService.ts`, `core/ui/guide/driverSpotlight.ts`, `GuideOverlay.tsx`, `GuideCursor.tsx`):**
   - Replaced custom BM25 term/IDF loops with **`minisearch`** BM25+ indexing (`bm25.ts`), replaced custom guide keyword scoring loops with **`fuse.js`** (`guideService.ts` & `matchClarificationReply`), and upgraded Guide spotlighting & scroll-into-view with **`driver.js`** + **`@floating-ui/dom`**.
 

@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Content as DialogContent,
+  Overlay as DialogOverlay,
+  Root as DialogRoot,
+  Title as DialogTitle,
+} from '@radix-ui/react-dialog';
+import {
   Compass,
   Crosshair,
   History,
@@ -120,32 +126,61 @@ export function Panel({
 
     if (deltaY < -36) {
       onMobileModeChange?.('full');
-    } else if (deltaY > 36) {
-      if (mobileMode === 'full') {
-        onMobileModeChange?.('compact');
-      } else {
-        onClose();
-      }
+    } else if (deltaY > 36 && mobileMode === 'full') {
+      onMobileModeChange?.('compact');
     }
   };
 
-  if (!open) return null;
-
   return (
-    <aside
-      role="dialog"
-      aria-label={title}
-      dir={rtl ? 'rtl' : 'ltr'}
-      data-testid="assistant-panel"
-      data-mobile-mode={mobileMode}
-      className={`aia-panel ${position === 'left' ? 'aia-left' : ''} ${
-        mobileMode === 'compact' ? 'aia-panel-compact' : 'aia-panel-full'
-      }`}
-      style={{
-        width: `${effectiveWidth}px`,
-        [position]: '12px',
+    <DialogRoot
+      open={open}
+      modal={true}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
       }}
     >
+      <DialogOverlay
+        data-testid="assistant-modal-backdrop"
+        className="aia-modal-backdrop"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      />
+      <DialogContent
+        asChild
+        aria-describedby={undefined}
+        onEscapeKeyDown={(e) => {
+          // Only close when clicking outside the assistant modal or manually clicking the close button
+          e.preventDefault();
+        }}
+        onPointerDownOutside={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('.aia-cmdk-dialog, .aia-cmdk-content, .aia-cmdk-overlay, .aia-lightbox-backdrop')) {
+            e.preventDefault();
+          }
+        }}
+        onInteractOutside={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('.aia-cmdk-dialog, .aia-cmdk-content, .aia-cmdk-overlay, .aia-lightbox-backdrop')) {
+            e.preventDefault();
+          }
+        }}
+      >
+        <aside
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
+          dir={rtl ? 'rtl' : 'ltr'}
+          data-testid="assistant-panel"
+          data-mobile-mode={mobileMode}
+          className={`aia-panel ${position === 'left' ? 'aia-left' : ''} ${
+            mobileMode === 'compact' ? 'aia-panel-compact' : 'aia-panel-full'
+          }`}
+          style={{
+            width: `${effectiveWidth}px`,
+            [position]: '12px',
+          }}
+        >
       <div
         role="separator"
         aria-orientation="vertical"
@@ -181,7 +216,9 @@ export function Panel({
           <span aria-hidden="true" className="aia-header-logo">
             <Sparkles size={13} />
           </span>
-          <h2 className="aia-header-title">{title}</h2>
+          <DialogTitle asChild>
+            <h2 className="aia-header-title">{title}</h2>
+          </DialogTitle>
         </div>
 
         <div ref={menuRef} className="aia-header-actions">
@@ -346,7 +383,9 @@ export function Panel({
         </div>
       </header>
 
-      <div className="aia-panel-body">{children}</div>
-    </aside>
+          <div className="aia-panel-body">{children}</div>
+        </aside>
+      </DialogContent>
+    </DialogRoot>
   );
 }

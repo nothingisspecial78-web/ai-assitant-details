@@ -297,7 +297,7 @@ Place the extracted folder directly in your project root: `./ai-assistant-kit/`.
 ### 4.1 Install Dependencies
 Inspect `ai-assistant-kit/package-deps.json` and install required packages:
 ```bash
-npm install @floating-ui/dom @google/genai @supabase/supabase-js clsx cmdk docx driver.js exceljs express express-rate-limit fuse.js jsonwebtoken jspdf jspdf-autotable lucide-react mammoth marked minisearch multer openai papaparse pdfjs-dist pino razorpay sharp tailwind-merge three xlsx zod
+npm install @floating-ui/dom @google/genai @radix-ui/react-dialog @supabase/supabase-js clsx cmdk docx driver.js exceljs express express-rate-limit fuse.js jsonwebtoken jspdf jspdf-autotable lucide-react mammoth marked minisearch multer openai papaparse pdfjs-dist pino razorpay sharp tailwind-merge three xlsx zod
 ```
 
 ### 4.2 Build Configuration Changes

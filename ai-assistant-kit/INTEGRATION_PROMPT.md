@@ -83,7 +83,7 @@ Only after completing and verifying Phase 1:
    - Next.js App Router (`app/api/assistant/[...route]/route.ts`): `createAssistantNextHandler({ config: myAppAdapter })`
    - Root UI Layout: `<AssistantWidget config={myAppAdapter} apiUrl="/api/assistant" getAuthToken={...} session={...} onNavigate={(route) => router.push(route)} onAppCommand={...} />`
    - Decorate real UI buttons, tabs, links, forms, and export triggers with matching `data-guide-id="..."` / `data-ai-id="..."` attributes.
-   - Install all runtime dependencies declared in `./ai-assistant-kit/package-deps.json` (`cmdk`, `driver.js`, `fuse.js`, `marked`, `minisearch`, `@floating-ui/dom`, etc.).
+   - Install all runtime dependencies declared in `./ai-assistant-kit/package-deps.json` (`@radix-ui/react-dialog`, `cmdk`, `driver.js`, `fuse.js`, `marked`, `minisearch`, `@floating-ui/dom`, etc.).
 
 ================================================================================
 PHASE 3 — FULL QA, SELF-AUDIT, LIST ALL UPDATES & TEST EVERYTHING

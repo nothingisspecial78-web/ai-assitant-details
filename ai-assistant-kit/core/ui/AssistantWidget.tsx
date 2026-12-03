@@ -414,7 +414,9 @@ export function AssistantWidget({
     void open;
     const role =
       session?.role ||
-      (typeof rawGetAppState?.()?.role === 'string' ? String(rawGetAppState().role) : 'PUBLIC');
+      (typeof rawGetAppState?.()?.role === 'string' ? String(rawGetAppState().role) : '') ||
+      billingStatus?.role ||
+      (userKey ? 'USER' : 'PUBLIC');
     const domRoutes = typeof document !== 'undefined' ? getDomAvailableRoutes() : [];
     const hostRoutes = rawGetAvailableRoutes ? rawGetAvailableRoutes() : [];
     return buildRoleScopedPageCatalog({
@@ -423,7 +425,7 @@ export function AssistantWidget({
       domRoutes: [...hostRoutes, ...domRoutes],
       userRole: role,
     }).permittedPages;
-  }, [config, rawGetAvailableRoutes, rawGetAppState, session?.role, locationTick, open]);
+  }, [config, rawGetAvailableRoutes, rawGetAppState, session?.role, billingStatus?.role, userKey, locationTick, open]);
 
   // ⌘K / Ctrl+K opens cmdk Quick Page Switcher when the assistant panel is open
   useEffect(() => {
@@ -1011,6 +1013,7 @@ export function AssistantWidget({
         }}
         onEffectiveWidthChange={setPanelWidth}
         onClose={() => {
+          setPagePaletteOpen(false);
           setInspecting(false);
           setActiveOverlay('none');
           setOpen(false);
@@ -1382,17 +1385,17 @@ export function AssistantWidget({
             </>
           )}
         </FileDrop>
-      </Panel>
 
-      <PagePaletteDialog
-        open={pagePaletteOpen}
-        pages={roleScopedPages}
-        currentRoute={reactivePagePath}
-        onOpenChange={setPagePaletteOpen}
-        onSelectPage={(page) => {
-          navigateInApp(page.route, true);
-        }}
-      />
+        <PagePaletteDialog
+          open={pagePaletteOpen}
+          pages={roleScopedPages}
+          currentRoute={reactivePagePath}
+          onOpenChange={setPagePaletteOpen}
+          onSelectPage={(page) => {
+            navigateInApp(page.route, true);
+          }}
+        />
+      </Panel>
 
       <GuideCursor
         active={guideCoBrowser.active}

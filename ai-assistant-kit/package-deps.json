@@ -13,6 +13,11 @@
       "purpose": "Google Gemini official AI SDK for text, vision, guide-step, and transcription",
       "licence": "Apache-2.0"
     },
+    "@radix-ui/react-dialog": {
+      "version": "^1.3.1",
+      "purpose": "Accessible modal backdrop, background isolation, focus trap, scroll lock, and outside-click closing for the Assistant panel",
+      "licence": "MIT"
+    },
     "@supabase/supabase-js": {
       "version": "^2.119.0",
       "purpose": "Supabase client for conversation history, credits, and pgvector embeddings",
